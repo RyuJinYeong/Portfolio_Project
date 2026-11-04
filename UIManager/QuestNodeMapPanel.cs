@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -47,6 +47,16 @@ public class QuestNodeMapPanel : MonoBehaviour
 
         if (active == null || active.def == null)
             return;
+        if (active.greed != null && MultiplayerSession.Instance?.InExpedition != true)
+        {
+            var node = QuestManager.Instance.GetCurrentRouteNode();
+            if (active.greed.settled || active.greed.pendingLoot.Count > 0 || (node != null && !node.cleared &&
+                (node.type == QuestRouteNodeType.GreedChest || node.type == QuestRouteNodeType.GreedGate)))
+            {
+                UIManager.Instance?.greedDungeonPanel?.Open();
+                return;
+            }
+        }
 
         gameObject.SetActive(true);
         UIManager.Instance?.SetExpeditionMapButtonVisible(false);
@@ -61,10 +71,16 @@ public class QuestNodeMapPanel : MonoBehaviour
             encounterDialog.gameObject.SetActive(false);
 
         if (questTitleText != null)
-            questTitleText.text = active.def.title;
+            questTitleText.text = active.greed != null ? $"{active.def.title} · {active.greed.floor}/{GreedDungeon.FloorCount}층 · 실패 소실률 {GreedDungeon.LossChance(active.greed.floor)}%" : active.def.title;
 
         if (statusText != null)
+        {
             statusText.text = "연결된 다음 목적지 중 하나를 선택하세요.";
+            var condition = active.greed == null ? GameDataRegistry.Instance?.GetStatusEffect(active.def.stageConditionId) : null;
+            if (condition != null)
+                statusText.text = active.stageConditionRemoved ? $"{condition.statusName} · 해제됨" :
+                    $"{condition.statusName} · {StatusEffectProcessor.ExpeditionEffectText(condition, Mathf.Max(1, active.def.stageConditionStacks))}";
+        }
 
         Build(active);
         transform.SetAsLastSibling();
@@ -349,7 +365,12 @@ public class QuestNodeMapPanel : MonoBehaviour
         }
 
         int tier = Mathf.Max(1, active?.def?.tier ?? 1);
-        return Mathf.Max(1, highestMapDetectionRange / tier);
+        int range = Mathf.Max(1, highestMapDetectionRange / tier);
+        var condition = active?.greed == null && active?.stageConditionRemoved == false
+            ? GameDataRegistry.Instance?.GetStatusEffect(active.def?.stageConditionId ?? 0) : null;
+        if (condition != null)
+            range = range * (100 - Mathf.Clamp(condition.mapDetectionReductionPercent * Mathf.Max(1, active.def.stageConditionStacks), 0, 100)) / 100;
+        return Mathf.Max(1, range);
     }
 
     private void SelectNode(QuestRouteNode node)

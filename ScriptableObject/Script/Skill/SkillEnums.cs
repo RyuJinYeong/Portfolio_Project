@@ -24,7 +24,10 @@ public enum CounterResult
 
 public enum AttackEffectType
 {
-    Breakthrough
+    Breakthrough = 0,
+    Crush = 1,
+    Feint = 2,
+    Tracking = 3
 }
 
 public enum RevealLevel
@@ -32,12 +35,6 @@ public enum RevealLevel
     None,
     Partial,
     Full
-}
-
-public enum SkillDamageKind
-{
-    Physical,
-    Magical
 }
 
 public enum SkillType // 스킬 타입 (물리/마법)

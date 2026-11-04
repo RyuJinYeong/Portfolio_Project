@@ -1,20 +1,18 @@
-using SoftKitty.InventoryEngine;
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
-using static SoftKitty.InventoryEngine.InventoryHolder;
 
 public class CharacterManager : MonoBehaviour
 {
     public CharacterData character = new CharacterData();
     private DamageHandler damageHandler = new DamageHandler();
-    private StatHandler statHandler = new StatHandler();
     public CombatHandler combatHandler;
     public CharacterUIHandler characterUIHandler;
     public BattlePresentationHandler battlePresentationHandler;
 
     public Transform characterPool;
     public bool isFront; // 캐릭터의 전열 여부를 나타내는 불린형 필드
+    public int formationLane = -1;
     public bool isPlayerTurn; // 플레이어 턴 여부 확인
     public bool hasExtraTurn;
 
@@ -43,7 +41,6 @@ public class CharacterManager : MonoBehaviour
     {
         character = characterData;
         damageHandler = new DamageHandler();
-        statHandler = new StatHandler();
     }
 
     #region 캐릭터 데이터 초기화, 스폰관련 로직 - 세부 기능 구현 필요
@@ -53,22 +50,6 @@ public class CharacterManager : MonoBehaviour
     {
         character = characterData;
         damageHandler = new DamageHandler();
-        statHandler = new StatHandler();
-
-        /*
-        // 3) 장비 효과 적용(EquipmentHolder의 장비를 실제 캐릭터에 Equip) ( 중복 적용으로 인해 주석처리 )
-        if (character.CharacterEquipment != null)
-        {
-            var stacks = character.CharacterEquipment.Stacks;
-            for (int i = 0; i < stacks.Count; i++)
-            {
-                if (!stacks[i].isEmpty() && stacks[i].Item is Equipment eq)
-                    eq.Equip(character);
-            }
-        }
-
-        
-        //character.ApplyAllTraits(this);               // 필요 시*/
 
         // 4) 장비/특성 반영 후 계산
         EquipmentManager.UpdateAvailableAttributes(character);
@@ -213,7 +194,7 @@ public class CharacterManager : MonoBehaviour
             !character.IsAlive || character.CurrentHp <= 0) return;
 
         CharacterSpecialStats bonus = character.FinalSpecialStats;
-        character.CurrentHp = Mathf.Clamp(character.CurrentHp + bonus.KillHpRecovery, 0, character.FinalStats.MaxHp);
+        character.CurrentHp = Mathf.Clamp(character.CurrentHp + bonus.KillHpRecovery * StatusEffectProcessor.ExpeditionRecoveryPercent(character, false, true) / 100, 0, character.FinalStats.MaxHp);
         character.CurrentStamina = Mathf.Clamp(character.CurrentStamina + bonus.KillStaminaRecovery, 0, character.FinalStats.MaxStamina);
         character.CurrentMentality = Mathf.Clamp(character.CurrentMentality + bonus.KillMentalityRecovery, 0, character.FinalStats.MaxMentality);
         UpdateCharacterUI();

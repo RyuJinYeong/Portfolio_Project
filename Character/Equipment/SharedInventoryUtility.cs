@@ -52,7 +52,7 @@ public static class SharedInventoryUtility
         SharedInventoryType inventoryType)
     {
         return inventoryType == SharedInventoryType.CompanyStorage
-            ? InitialCompanyStorageCapacity
+            ? playerData?.CompanyStorageCapacity ?? InitialCompanyStorageCapacity
             : ExpeditionStorageCapacity;
     }
 
@@ -139,6 +139,14 @@ public static class SharedInventoryUtility
         if (storage == null || source == null || source.itemUid <= 0 || source.count <= 0)
             return false;
 
+        if (source.material != null || source.potion != null ||
+            GameDataRegistry.Instance?.GetItem(source.itemUid) is MaterialDefinitionSO)
+        {
+            bool added = AddCraftedSlot(storage, source);
+            if (added) InventoryChanged?.Invoke();
+            return added;
+        }
+
         if (!source.IsMonsterEssence())
         {
             return AddItem(
@@ -186,6 +194,9 @@ public static class SharedInventoryUtility
             essenceAppraised = source.essenceAppraised,
             essenceTraitCountRevealed = source.essenceTraitCountRevealed,
             essenceTraitAppraisals = appraisals,
+            material = source.material?.Clone(),
+            potion = source.potion?.Clone(),
+            craftingLocked = source.craftingLocked,
             skillBookSkillUid = source.skillBookSkillUid
         });
 
@@ -219,7 +230,10 @@ public static class SharedInventoryUtility
         lost.characterIds = characterIds != null
             ? new List<string>(characterIds)
             : new List<string>();
-        lost.items = CloneInventorySlots(playerData.expeditionStorage);
+        lost.items ??= new List<InventorySlotData>();
+        lost.items.AddRange(CloneInventorySlots(playerData.expeditionStorage));
+        lost.gold += playerData.expeditionGold;
+        playerData.expeditionGold = 0;
 
         if (playerData.expeditionStorage == null)
             playerData.expeditionStorage = new List<InventorySlotData>();
@@ -251,6 +265,8 @@ public static class SharedInventoryUtility
 
         int recoveredCount = 0;
         List<InventorySlotData> remaining = new();
+        playerData.expeditionGold += lost.gold;
+        lost.gold = 0;
 
         foreach (InventorySlotData slot in lost.items ?? new List<InventorySlotData>())
         {
@@ -305,8 +321,16 @@ public static class SharedInventoryUtility
 
     public static int TransferExpeditionToCompany(PlayerData playerData)
     {
-        if (playerData?.expeditionStorage == null)
+        if (playerData == null)
             return 0;
+        if (playerData.currentStage == "Town" && MultiplayerSession.Instance?.InExpedition != true)
+        {
+            playerData.gold += playerData.expeditionGold;
+            if (playerData.expeditionReport != null && !playerData.expeditionReport.finished)
+                playerData.expeditionReport.returnedGold += playerData.expeditionGold;
+            playerData.expeditionGold = 0;
+        }
+        playerData.expeditionStorage ??= new List<InventorySlotData>();
 
         if (playerData.accountStorage == null)
             playerData.accountStorage = new List<InventorySlotData>();
@@ -336,6 +360,14 @@ public static class SharedInventoryUtility
         List<InventorySlotData> storage,
         InventorySlotData slot)
     {
+        var merchantSession = MultiplayerSession.Instance;
+        if (merchantSession?.InExpedition == true && !merchantSession.ApplyingMerchantItem && !merchantSession.ApplyingSharedPotion &&
+            !string.IsNullOrEmpty(slot?.ownerId))
+        {
+            merchantSession.RequestMerchantItem("discard", null, storage, slot);
+            return false;
+        }
+
         if (MultiplayerSession.Instance?.IsFriendlyStakeLocked(slot) == true)
             return false;
 
@@ -343,7 +375,8 @@ public static class SharedInventoryUtility
             ? GameDataRegistry.Instance.GetItem(slot.itemUid)
             : null;
 
-        if (storage == null || slot == null || item == null || !item.deletable)
+        if (storage == null || slot == null || item == null || !item.deletable ||
+            (item is MaterialDefinitionSO && slot.craftingLocked))
             return false;
 
         int count = slot.IsGeneratedEquipment() ? 1 : Mathf.Max(1, slot.count);
@@ -364,6 +397,7 @@ public static class SharedInventoryUtility
         List<InventorySlotData> storage,
         InventorySlotData slot)
     {
+        if (MultiplayerSession.Instance?.InExpedition == true) return false;
         if (MultiplayerSession.Instance?.IsFriendlyStakeLocked(slot) == true)
             return false;
 
@@ -372,7 +406,7 @@ public static class SharedInventoryUtility
             : null;
 
         if (playerData == null || storage == null || slot == null ||
-            item == null || !item.tradeable)
+            item == null || !item.tradeable || (item is MaterialDefinitionSO && slot.craftingLocked))
         {
             return false;
         }
@@ -384,7 +418,9 @@ public static class SharedInventoryUtility
         if (!RemoveItemInternal(storage, slot, count))
             return false;
 
-        playerData.gold += salePrice;
+        if (playerData.currentStage != "Town" && ReferenceEquals(storage, playerData.expeditionStorage))
+            playerData.expeditionGold += salePrice;
+        else playerData.gold += salePrice;
 
         if (!string.IsNullOrEmpty(equipmentInstanceId))
             EquipmentInstanceRepository.RemoveFromPlayer(equipmentInstanceId);
@@ -404,6 +440,13 @@ public static class SharedInventoryUtility
 
         int count = slot.IsGeneratedEquipment() ? 1 : Mathf.Max(1, slot.count);
         int basePrice = Mathf.Max(0, item.price) * count;
+
+        if (item is MaterialDefinitionSO material)
+        {
+            var data = MaterialInstanceData.FromSlot(slot, material);
+            return Mathf.RoundToInt(basePrice * (float)Mathf.Max(1, data.tier) / Mathf.Max(1, material.tier)) *
+                (1 << Mathf.Clamp((int)data.rarity, 0, (int)EquipmentRarity.Legendary));
+        }
 
         if (!slot.IsGeneratedEquipment())
             return basePrice;
@@ -450,11 +493,12 @@ public static class SharedInventoryUtility
             });
         }
 
-        return new InventorySlotData
+        return MaterialInstanceData.NormalizeSlot(new InventorySlotData
         {
             itemUid = source.itemUid,
             count = source.count,
             equipmentInstanceId = source.equipmentInstanceId,
+            ownerId = source.ownerId,
             essenceQuestId = source.essenceQuestId,
             essenceMonsterRoleId = source.essenceMonsterRoleId,
             essenceMonsterName = source.essenceMonsterName,
@@ -462,8 +506,11 @@ public static class SharedInventoryUtility
             essenceAppraised = source.essenceAppraised,
             essenceTraitCountRevealed = source.essenceTraitCountRevealed,
             essenceTraitAppraisals = appraisals,
+            material = source.material?.Clone(),
+            potion = source.potion?.Clone(),
+            craftingLocked = source.craftingLocked,
             skillBookSkillUid = source.skillBookSkillUid
-        };
+        });
     }
 
     public static bool AppraiseMonsterEssence(
@@ -471,6 +518,14 @@ public static class SharedInventoryUtility
         List<InventorySlotData> storage,
         InventorySlotData sourceSlot)
     {
+        var merchantSession = MultiplayerSession.Instance;
+        if (merchantSession?.InExpedition == true && !merchantSession.ApplyingMerchantItem && !merchantSession.ApplyingSharedPotion &&
+            !string.IsNullOrEmpty(sourceSlot?.ownerId))
+        {
+            merchantSession.RequestMerchantItem("appraise", manager, storage, sourceSlot);
+            return false;
+        }
+
         if (MultiplayerSession.Instance?.IsFriendlyMatch == true)
             return false;
 
@@ -707,6 +762,8 @@ public static class SharedInventoryUtility
         InventorySlotData slot,
         int count = 1)
     {
+        if (MultiplayerSession.Instance?.InExpedition == true && !string.IsNullOrEmpty(slot?.ownerId)) return false;
+
         if (MultiplayerSession.Instance?.IsFriendlyStakeLocked(slot) == true)
             return false;
 
@@ -724,6 +781,8 @@ public static class SharedInventoryUtility
         InventorySlotData sourceSlot,
         int count = 1)
     {
+        if (MultiplayerSession.Instance?.InExpedition == true && !string.IsNullOrEmpty(sourceSlot?.ownerId)) return false;
+
         if (MultiplayerSession.Instance?.IsFriendlyStakeLocked(sourceSlot) == true)
             return false;
 
@@ -742,6 +801,17 @@ public static class SharedInventoryUtility
         int moveCount = sourceSlot.IsGeneratedEquipment()
             ? 1
             : Mathf.Clamp(count, 1, sourceSlot.count);
+
+        if (sourceSlot.material != null || sourceSlot.potion != null ||
+            GameDataRegistry.Instance?.GetItem(sourceSlot.itemUid) is MaterialDefinitionSO)
+        {
+            var moved = CloneInventorySlot(sourceSlot);
+            moved.count = moveCount;
+            if (!AddCraftedSlot(destination, moved)) return false;
+            RemoveItemInternal(source, sourceSlot, moveCount);
+            InventoryChanged?.Invoke();
+            return true;
+        }
 
         int itemUid = sourceSlot.itemUid;
         string instanceId = sourceSlot.equipmentInstanceId;
@@ -776,13 +846,21 @@ public static class SharedInventoryUtility
         InventorySlotData sourceSlot,
         int slotIndex = 1)
     {
+        var merchantSession = MultiplayerSession.Instance;
+        if (merchantSession?.InExpedition == true && !merchantSession.ApplyingMerchantItem && !merchantSession.ApplyingSharedPotion &&
+            !string.IsNullOrEmpty(sourceSlot?.ownerId))
+        {
+            merchantSession.RequestMerchantItem("equip", manager, storage, sourceSlot, slotIndex);
+            return false;
+        }
+
         if (MultiplayerSession.Instance?.IsFriendlyMatch == true)
             return false;
 
         if (MultiplayerSession.Instance?.IsFriendlyStakeLocked(sourceSlot) == true)
             return false;
 
-        if (manager == null || manager.character == null || storage == null || sourceSlot == null)
+        if (manager == null || manager.character == null || DispatchSettings.IsDispatched(manager.character.ID) || storage == null || sourceSlot == null)
             return false;
 
         if (!storage.Contains(sourceSlot) || sourceSlot.count <= 0 || GameDataRegistry.Instance == null)
@@ -804,6 +882,13 @@ public static class SharedInventoryUtility
         InventorySlotData subWeapon = replacesSubWeapon
             ? GetEquippedSlot(manager.character.EquipmentSlots, EquipmentType.SubWeapon)
             : null;
+        if (merchantSession?.InExpedition == true && !merchantSession.ApplyingMerchantItem &&
+            (merchantSession.Expedition?.merchantEquipmentOwners.ContainsKey(equipped?.equipmentInstanceId ?? "") == true ||
+             merchantSession.Expedition?.merchantEquipmentOwners.ContainsKey(subWeapon?.equipmentInstanceId ?? "") == true))
+        {
+            merchantSession.RequestMerchantItem("equip", manager, storage, sourceSlot, slotIndex);
+            return false;
+        }
         var originalSlots = new List<InventorySlotData>(storage);
         int[] originalCounts = originalSlots.ConvertAll(slot => slot != null ? slot.count : 0).ToArray();
         int newItemUid = sourceSlot.itemUid;
@@ -853,13 +938,21 @@ public static class SharedInventoryUtility
         if (MultiplayerSession.Instance?.IsFriendlyMatch == true)
             return false;
 
-        if (manager == null || manager.character == null || storage == null)
+        if (manager == null || manager.character == null || DispatchSettings.IsDispatched(manager.character.ID) || storage == null)
             return false;
 
         InventorySlotData equipped = GetEquippedSlot(
             manager.character.EquipmentSlots,
             equipmentType,
             slotIndex);
+
+        var merchantSession = MultiplayerSession.Instance;
+        if (merchantSession?.InExpedition == true && !merchantSession.ApplyingMerchantItem &&
+            merchantSession.Expedition?.merchantEquipmentOwners.ContainsKey(equipped?.equipmentInstanceId ?? "") == true)
+        {
+            merchantSession.RequestMerchantItem("unequip", manager, storage, equipped, slotIndex);
+            return false;
+        }
 
         if (equipped == null || equipped.itemUid <= 0)
             return false;
@@ -893,6 +986,14 @@ public static class SharedInventoryUtility
         List<InventorySlotData> storage,
         InventorySlotData sourceSlot)
     {
+        var merchantSession = MultiplayerSession.Instance;
+        if (merchantSession?.InExpedition == true && !merchantSession.ApplyingMerchantItem && !merchantSession.ApplyingSharedPotion &&
+            !string.IsNullOrEmpty(sourceSlot?.ownerId))
+        {
+            merchantSession.RequestMerchantItem("use", manager, storage, sourceSlot);
+            return false;
+        }
+
         if (MultiplayerSession.Instance?.IsFriendlyStakeLocked(sourceSlot) == true)
             return false;
 
@@ -912,15 +1013,39 @@ public static class SharedInventoryUtility
             return false;
 
         CharacterData character = manager.character;
+        GeneratedPotionData potion = PotionEffects.Resolve(sourceSlot, consumable);
+        if (potion != null)
+        {
+            var multiplayer = MultiplayerSession.Instance;
+            if (multiplayer?.InExpedition == true && !multiplayer.ApplyingSharedPotion && !multiplayer.ApplyingMerchantItem)
+            {
+                multiplayer.RequestPotionUse(manager, storage, sourceSlot);
+                return false;
+            }
+            if (TurnManager.Instance?.IsBattleInProgress == true) return false;
+            if (!PotionEffects.CanUse(character, potion) || !RemoveItemInternal(storage, sourceSlot, 1))
+                return false;
+            PotionEffects.Apply(character, potion);
+            manager.UpdateCharacterUI();
+            InventoryChanged?.Invoke();
+            CharacterChanged?.Invoke(manager);
+            return true;
+        }
         bool applied = false;
 
         switch (consumable.consumableType)
         {
+            case ConsumableType.GreedTicket:
+                return GreedDungeon.OpenTicket(sourceSlot);
+
+            case ConsumableType.LearnEquipmentRecipe:
+                return ForgeCrafting.TryLearnRecipe(PlayerManager.Instance?.GetCurrentPlayerData(), storage, sourceSlot, out _);
+
             case ConsumableType.HealHp:
             {
                 int before = character.CurrentHp;
                 character.CurrentHp = Mathf.Clamp(
-                    character.CurrentHp + Mathf.Max(0, consumable.hpAmount),
+                    character.CurrentHp + Mathf.Max(0, consumable.hpAmount) * StatusEffectProcessor.ExpeditionRecoveryPercent(character, false, true) / 100,
                     0,
                     character.FinalStats.MaxHp);
                 applied = character.CurrentHp > before;
@@ -1288,7 +1413,9 @@ public static class SharedInventoryUtility
         {
             if (character.HasTraitFlag(TraitSpecialFlag.FearOfBlades) &&
                 weapon.weaponType != WeaponType.Mace && weapon.weaponType != WeaponType.Hammer &&
-                weapon.weaponType != WeaponType.Shield && weapon.weaponType != WeaponType.Staff) return false;
+                weapon.weaponType != WeaponType.Shield && weapon.weaponType != WeaponType.Staff &&
+                weapon.weaponType != WeaponType.Bow && weapon.weaponType != WeaponType.Book &&
+                weapon.weaponType != WeaponType.Orb) return false;
             if (equipment.equipType == EquipmentType.Weapon &&
                 !character.CanEquipMainWeapon(weapon, replacingSubWeapon: true))
             {
@@ -1367,6 +1494,40 @@ public static class SharedInventoryUtility
         }
     }
 
+    private static bool SameCraftedStack(InventorySlotData a, InventorySlotData b)
+    {
+        return a.itemUid == b.itemUid && a.ownerId == b.ownerId && a.craftingLocked == b.craftingLocked &&
+            a.material?.StackKey() == b.material?.StackKey() && a.potion?.StackKey() == b.potion?.StackKey();
+    }
+
+    internal static bool AddCraftedSlot(List<InventorySlotData> storage, InventorySlotData source)
+    {
+        source = CloneInventorySlot(source);
+        var item = GameDataRegistry.Instance?.GetItem(source.itemUid);
+        if (item == null || source.count <= 0 || source.IsGeneratedEquipment() || source.IsMonsterEssence() || source.IsSkillBook() ||
+            (source.material != null && (item is not MaterialDefinitionSO || source.potion != null)) ||
+            (source.potion != null && (item is not ConsumableDefinitionSO consumable || consumable.consumableType != ConsumableType.Potion)) ||
+            !HasCapacityFor(storage, item, source.count, null, source)) return false;
+        int remaining = source.count;
+        int maximum = Mathf.Max(1, item.maxStack);
+        foreach (var slot in storage)
+        {
+            if (slot == null || !SameCraftedStack(slot, source)) continue;
+            int add = Mathf.Min(remaining, Mathf.Max(0, maximum - slot.count));
+            slot.count += add;
+            remaining -= add;
+            if (remaining == 0) return true;
+        }
+        while (remaining > 0)
+        {
+            var added = CloneInventorySlot(source);
+            added.count = Mathf.Min(remaining, maximum);
+            storage.Add(added);
+            remaining -= added.count;
+        }
+        return true;
+    }
+
     private static bool AddItemInternal(
         List<InventorySlotData> storage,
         int itemUid,
@@ -1381,6 +1542,12 @@ public static class SharedInventoryUtility
 
         if (item == null)
             return false;
+
+        if (item is ConsumableDefinitionSO potionDefinition && potionDefinition.consumableType == ConsumableType.Potion)
+            return false;
+
+        if (item is MaterialDefinitionSO && string.IsNullOrEmpty(equipmentInstanceId))
+            return AddCraftedSlot(storage, new InventorySlotData { itemUid = itemUid, count = count });
 
         if (!HasCapacityFor(storage, item, count, equipmentInstanceId))
             return false;
@@ -1416,7 +1583,9 @@ public static class SharedInventoryUtility
             {
                 itemUid = itemUid,
                 count = 1,
-                equipmentInstanceId = equipmentInstanceId
+                equipmentInstanceId = equipmentInstanceId,
+                ownerId = MultiplayerSession.Instance?.InExpedition == true
+                    ? MultiplayerSession.Instance.Expedition?.merchantEquipmentOwners.GetValueOrDefault(equipmentInstanceId) : null
             });
 
             return true;
@@ -1429,7 +1598,7 @@ public static class SharedInventoryUtility
         {
             foreach (InventorySlotData slot in storage)
             {
-                if (slot == null || slot.itemUid != itemUid || slot.IsGeneratedEquipment())
+                if (slot == null || slot.itemUid != itemUid || !string.IsNullOrEmpty(slot.ownerId) || slot.IsGeneratedEquipment() || slot.material != null || slot.potion != null)
                     continue;
 
                 int add = Mathf.Min(Mathf.Max(0, maxStack - slot.count), remaining);
@@ -1462,7 +1631,7 @@ public static class SharedInventoryUtility
         List<InventorySlotData> storage,
         ItemDefinitionSO item,
         int count,
-        string equipmentInstanceId)
+        string equipmentInstanceId, InventorySlotData source = null)
     {
         PlayerData playerData = PlayerManager.Instance != null
             ? PlayerManager.Instance.GetCurrentPlayerData()
@@ -1474,9 +1643,9 @@ public static class SharedInventoryUtility
         int capacity;
 
         if (ReferenceEquals(storage, playerData.accountStorage))
-            capacity = InitialCompanyStorageCapacity;
+            capacity = GetStorageCapacity(playerData, SharedInventoryType.CompanyStorage);
         else if (ReferenceEquals(storage, playerData.expeditionStorage))
-            capacity = ExpeditionStorageCapacity;
+            capacity = ExpeditionStorageCapacity - 1;
         else
             return true;
 
@@ -1505,7 +1674,8 @@ public static class SharedInventoryUtility
                 {
                     if (slot == null ||
                         slot.itemUid != item.uid ||
-                        slot.IsGeneratedEquipment())
+                        slot.IsGeneratedEquipment() ||
+                        (source != null ? !SameCraftedStack(slot, source) : !string.IsNullOrEmpty(slot.ownerId) || slot.material != null || slot.potion != null))
                     {
                         continue;
                     }

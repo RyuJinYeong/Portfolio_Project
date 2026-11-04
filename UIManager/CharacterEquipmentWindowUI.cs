@@ -439,14 +439,16 @@ public class CharacterEquipmentWindowUI : MonoBehaviour
             AddStatRow(
                 $"{trait.traitName} <color=#{color}>({grade})</color>",
                 "",
-                trait);
+                trait,
+                runtime);
         }
     }
 
     private void AddStatRow(
         string label,
         string value,
-        TraitDefinitionSO trait = null)
+        TraitDefinitionSO trait = null,
+        TraitRuntimeData runtime = null)
     {
         GameObject row = Instantiate(statRowTemplate, statsContainer);
         row.name = label;
@@ -471,7 +473,7 @@ public class CharacterEquipmentWindowUI : MonoBehaviour
         EquipmentInfoHoverTooltip tooltip = row.GetComponent<EquipmentInfoHoverTooltip>();
 
         if (trait != null)
-            tooltip.BindTrait(trait);
+            tooltip.BindTrait(trait, runtime);
         else
             tooltip.BindStat(label);
     }

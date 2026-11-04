@@ -6,14 +6,24 @@ public class PositionEntry
 {
     public string characterId;
     public bool isFront;
+    public int formationLane = -1;
 }
 
 [Serializable]
 public class LostExpeditionInventoryData
 {
     public string sourceQuestId;
+    public int gold;
     public List<string> characterIds = new();
     public List<InventorySlotData> items = new();
+}
+
+[Serializable]
+public class TownShopBuybackItem
+{
+    public InventorySlotData slot;
+    public int unitPrice;
+    public GeneratedEquipmentData equipment;
 }
 
 public class PlayerData
@@ -26,6 +36,45 @@ public class PlayerData
     public int level;
 
     public int gold;
+    public int expeditionGold;
+    public string reservedExpeditionId;
+    public int reservedTravelGold;
+    public int reservedSupplyCost;
+    public int supplies;
+    public QuestDef acceptedQuest;
+    public List<int> learnedEquipmentRecipes = new();
+    public List<InventorySlotData> townShopStock;
+    public List<TownShopBuybackItem> townShopBuyback = new();
+
+    public List<DispatchData> dispatches = new();
+    public int DispatchCapacity => CompanyFacilitySettings.Current.GetLevel(CompanyFacilityType.Dispatch, GetFacilityLevel(CompanyFacilityType.Dispatch)).capacity;
+    public int[] facilityLevels = { 1, 1, 1, 1, 1, 1 };
+    public int facilityGoal = -1;
+    public ExpeditionReportData expeditionReport;
+
+    public int GetFacilityLevel(CompanyFacilityType type)
+    {
+        int index = (int)type;
+        return facilityLevels != null && index >= 0 && index < facilityLevels.Length
+            ? UnityEngine.Mathf.Clamp(facilityLevels[index], 1, 5) : 1;
+    }
+
+    public int SupplyCapacity => CompanyFacilitySettings.Current.GetLevel(
+        CompanyFacilityType.SupplyPouch, GetFacilityLevel(CompanyFacilityType.SupplyPouch)).capacity;
+    public int SupplyRefillCost => CompanyFacilitySettings.Current.CalculateSupplyRefillCost(supplies, SupplyCapacity);
+
+    public int CompanyStorageCapacity => CompanyFacilitySettings.Current.GetLevel(
+        CompanyFacilityType.Storage, GetFacilityLevel(CompanyFacilityType.Storage)).capacity;
+    public int CharacterCapacity => CompanyFacilitySettings.Current.GetLevel(
+        CompanyFacilityType.Quarters, GetFacilityLevel(CompanyFacilityType.Quarters)).capacity;
+    public int QuestCapacity => CompanyFacilitySettings.Current.GetLevel(
+        CompanyFacilityType.QuestOffice, GetFacilityLevel(CompanyFacilityType.QuestOffice)).capacity;
+    public int QuestReservationLimit => CompanyFacilitySettings.Current.GetLevel(
+        CompanyFacilityType.QuestOffice, GetFacilityLevel(CompanyFacilityType.QuestOffice)).reservationLimit;
+    public int RecruitmentCapacity => CompanyFacilitySettings.Current.GetLevel(
+        CompanyFacilityType.Recruitment, GetFacilityLevel(CompanyFacilityType.Recruitment)).capacity;
+    public int RecruitmentDiscountPercent => CompanyFacilitySettings.Current.GetLevel(
+        CompanyFacilityType.Recruitment, GetFacilityLevel(CompanyFacilityType.Recruitment)).discountPercent;
 
     // 계정 전체 공유 창고
     public List<InventorySlotData> accountStorage = new();
@@ -82,7 +131,7 @@ public class PlayerData
         return TryGetPosition(characterId, out bool isFront) && isFront;
     }
 
-    public void SetPosition(string characterId, bool isFront)
+    public void SetPosition(string characterId, bool isFront, int formationLane = -1)
     {
         if (string.IsNullOrEmpty(characterId))
             return;
@@ -97,13 +146,51 @@ public class PlayerData
             positions.Add(new PositionEntry
             {
                 characterId = characterId,
-                isFront = isFront
+                isFront = isFront,
+                formationLane = formationLane
             });
 
             return;
         }
 
         entry.isFront = isFront;
+        if (formationLane >= 0 && formationLane < FormationUtility.LaneCount)
+            entry.formationLane = formationLane;
+    }
+
+    public void NormalizeFormation(List<string> characterIds)
+    {
+        if (characterIds == null) return;
+        var occupied = new HashSet<int>();
+        foreach (string id in characterIds)
+        {
+            if (!TryGetPosition(id, out bool front)) SetPosition(id, true);
+            var entry = positions.Find(p => p.characterId == id);
+            int key = (entry.isFront ? 0 : FormationUtility.LaneCount) + entry.formationLane;
+            if (entry.formationLane < 0 || entry.formationLane >= FormationUtility.LaneCount || !occupied.Add(key))
+                entry.formationLane = -1;
+        }
+        foreach (string id in characterIds)
+        {
+            var entry = positions.Find(p => p.characterId == id);
+            if (entry.formationLane >= 0) continue;
+            foreach (int lane in FormationUtility.DefaultLaneOrder)
+            {
+                if (!occupied.Add((entry.isFront ? 0 : FormationUtility.LaneCount) + lane)) continue;
+                entry.formationLane = lane;
+                break;
+            }
+            if (entry.formationLane < 0)
+            {
+                foreach (int lane in FormationUtility.DefaultLaneOrder)
+                {
+                    if (!occupied.Add((entry.isFront ? FormationUtility.LaneCount : 0) + lane)) continue;
+                    entry.isFront = !entry.isFront;
+                    entry.formationLane = lane;
+                    break;
+                }
+            }
+        }
     }
 
     public void RemovePosition(string characterId)

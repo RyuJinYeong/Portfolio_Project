@@ -3,6 +3,7 @@ using TMPro;
 
 public class LocalPlayerLogin : MonoBehaviour
 {
+    public static bool OpenCreationOnLoad;
     public TMP_InputField id_info;
     public TMP_InputField pw_info;
     public GameObject ConfirmWindow;
@@ -25,6 +26,11 @@ public class LocalPlayerLogin : MonoBehaviour
             RefreshNewCharacterButton();
             LoginCanvas.SetActive(false);
             MenuCanvas.SetActive(true);
+            if (OpenCreationOnLoad && !PlayerManager.Instance.HasLivingCharacter)
+            {
+                OpenCreationOnLoad = false;
+                NewCharacterButton?.GetComponent<UnityEngine.UI.Button>()?.onClick.Invoke();
+            }
         }, error => ConfirmWindow.SetActive(true));
     }
 

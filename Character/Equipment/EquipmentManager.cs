@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using UnityEngine;
 
 public static class EquipmentManager
@@ -13,7 +13,7 @@ public static class EquipmentManager
 
     public static void Equip(CharacterManager manager, int itemUid, string instanceId = null)
     {
-        if (manager == null || manager.character == null)
+        if (manager == null || manager.character == null || DispatchSettings.IsDispatched(manager.character.ID))
             return;
 
         EquipmentDefinitionSO equipment = GameDataRegistry.Instance.GetEquipment(itemUid);
@@ -34,7 +34,9 @@ public static class EquipmentManager
         {
             if (character.HasTraitFlag(TraitSpecialFlag.FearOfBlades) &&
                 weapon.weaponType != WeaponType.Mace && weapon.weaponType != WeaponType.Hammer &&
-                weapon.weaponType != WeaponType.Shield && weapon.weaponType != WeaponType.Staff) return;
+                weapon.weaponType != WeaponType.Shield && weapon.weaponType != WeaponType.Staff &&
+                weapon.weaponType != WeaponType.Bow && weapon.weaponType != WeaponType.Book &&
+                weapon.weaponType != WeaponType.Orb) return;
             if (equipment.equipType == EquipmentType.Weapon && !character.CanEquipMainWeapon(weapon))
             {
                 Debug.Log("장착 불가능한 주무기입니다.");
@@ -50,7 +52,7 @@ public static class EquipmentManager
 
     public static void Unequip(CharacterManager manager, EquipmentType equipType, int slotIndex = 1)
     {
-        if (manager == null || manager.character == null)
+        if (manager == null || manager.character == null || DispatchSettings.IsDispatched(manager.character.ID))
             return;
 
         ClearSlot(manager.character.EquipmentSlots, equipType, slotIndex);

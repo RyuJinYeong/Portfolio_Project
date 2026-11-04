@@ -10,6 +10,7 @@ public partial class MultiplayerSession
     {
         public string id;
         public string label;
+        public bool disabled;
     }
 
     [Serializable]
@@ -61,6 +62,8 @@ public partial class MultiplayerSession
 
     private void BeginRouteDecision()
     {
+        QuestManager.Instance.EnsureActiveRoute();
+        if (serverExpedition.runtime?.greed != null) CaptureExpeditionCharacters();
         serverExpedition.phase = ExpeditionPhase.Map;
         var node = QuestManager.Instance.GetCurrentRouteNode();
         var options = serverExpedition.runtime.routeNodes.Where(next => node.nextNodeIds.Contains(next.id))
@@ -70,6 +73,8 @@ public partial class MultiplayerSession
 
     private static string RouteNodeLabel(QuestRouteNodeType type) => type switch
     {
+        QuestRouteNodeType.GreedChest => "보물상자",
+        QuestRouteNodeType.GreedGate => "층계 · 귀환",
         QuestRouteNodeType.Rest => "안전 구역",
         QuestRouteNodeType.RandomEncounter => "인카운트",
         QuestRouteNodeType.Elite => "정예 전투",
@@ -80,11 +85,27 @@ public partial class MultiplayerSession
     private void BeginEncounterDecision()
     {
         serverExpedition.phase = ExpeditionPhase.Encounter;
+        var currentNode = QuestManager.Instance.GetCurrentRouteNode();
+        if (currentNode?.encounterId == "wandering_merchant" && !currentNode.encounterResolved)
+        {
+            foreach (var player in serverExpedition.players)
+                TownShopPanel.EnsureMerchantStock(serverExpedition.runtime, currentNode, player.ownerId);
+            CreateSharedDecision("merchant", "떠돌이 상인 · 각자의 원정 자금으로 거래합니다.", new List<SharedOption>
+            {
+                new() { id = "browse", label = "물건을 살펴본다" }, new() { id = "leave", label = "길을 떠난다" }
+            });
+            return;
+        }
         var encounter = QuestManager.Instance.GetOrAssignCurrentEncounter();
         var options = new List<SharedOption>();
         string title = "주변 탐색";
         if (encounter != null)
         {
+            if (QuestManager.Instance.GetCurrentRouteNode() is { type: QuestRouteNodeType.Rest, encounterResolved: true })
+            {
+                ResolveSharedEncounter(-1, null);
+                return;
+            }
             bool insight = QuestManager.Instance.ResolveCurrentEncounterInsight(encounter);
             title = encounter.title + "\n" + encounter.description;
             if (insight && encounter.insight != null) title += $"\n간파 ({QuestManager.Instance.GetCurrentRouteNode().encounterInsightCharacterName}): " + encounter.insight.revealedText;
@@ -93,7 +114,11 @@ public partial class MultiplayerSession
                 var choice = encounter.choices[i];
                 if (choice == null || (choice.requiresCharacter && !GameManager.Instance.GetAllCharacters().Any(cm =>
                     cm != null && cm.character.IsMine && QuestEncounterResolver.CanSelectCharacter(choice, cm)))) continue;
-                options.Add(new SharedOption { id = i.ToString(), label = choice.text });
+                bool available = QuestEncounterResolver.CanChoose(choice, out string supplyText, serverExpedition);
+                options.Add(new SharedOption { id = i.ToString(), disabled = !available,
+                    label = choice.text + (choice.abilityCheck?.enabled == true ?
+                        $" [{QuestEncounterResolver.GetCheckStatName(choice.abilityCheck.stat)} 판정]" : "") +
+                        (string.IsNullOrEmpty(supplyText) ? "" : $"\n{supplyText}") });
             }
         }
         if (options.Count == 0) options.Add(new SharedOption { id = "continue", label = "계속" });
@@ -104,6 +129,19 @@ public partial class MultiplayerSession
     {
         var decision = serverExpedition.decision;
         if (decision == null || decision.id != command.revision || decision.winner != null) return;
+        if (decision.kind == "merchant")
+        {
+            if (command.action != "choose" || command.value != "leave") return;
+            foreach (var ballot in decision.ballots.Where(b => b.ownerId == ownerId)) ballot.optionId = "leave";
+            if (decision.ballots.All(b => b.optionId == "leave"))
+            {
+                decision.winner = "leave";
+                decisionDeadline = Time.realtimeSinceStartup + 0.8f;
+            }
+            serverExpedition.text = "거래를 마친 참가자는 길을 떠난다를 선택하세요.";
+            PublishExpedition();
+            return;
+        }
         if (decision.kind == "growth")
         {
             if (command.action != "choose" || ownerId != decision.ownerId ||
@@ -114,9 +152,16 @@ public partial class MultiplayerSession
             BeginSharedNodeRewards();
             return;
         }
+        if (decision.kind == "greedGate" && command.action == "choose" && command.value == "return" &&
+            decision.ballots.Any(b => b.ownerId == ownerId))
+        {
+            decision.winner = "return";
+            FinishSharedDecision();
+            return;
+        }
         if (command.action == "choose")
         {
-            if (decision.rolling || !decision.options.Exists(option => option.id == command.value)) return;
+            if (decision.rolling || !decision.options.Exists(option => option.id == command.value && !option.disabled)) return;
             foreach (var ballot in decision.ballots.Where(ballot => ballot.ownerId == ownerId)) ballot.optionId = command.value;
             if (decision.kind == "loot")
             {
@@ -188,6 +233,16 @@ public partial class MultiplayerSession
         if (decision?.winner == null) return;
         switch (decision.kind)
         {
+            case "merchant":
+                QuestManager.Instance.ResolveCurrentEncounterNode();
+                CaptureExpeditionCharacters();
+                BeginRouteDecision();
+                break;
+            case "greedGate":
+                if (decision.winner == "return") FinishGreedExpedition(false);
+                else if (int.TryParse(decision.winner, out int greedChoice) && GreedDungeon.Descend(serverExpedition.runtime, greedChoice))
+                    BeginRouteDecision();
+                break;
             case "loot":
                 if (decision.winner != "pass")
                 {
@@ -220,7 +275,9 @@ public partial class MultiplayerSession
                 if (!choice.requiresCharacter) { ResolveSharedEncounter(choiceIndex, null); break; }
                 var candidates = GameManager.Instance.GetAllCharacters().Where(cm => cm != null && cm.character.IsMine &&
                     QuestEncounterResolver.CanSelectCharacter(choice, cm)).Select(cm => new SharedOption
-                    { id = cm.character.ID, label = cm.character.Name }).ToList();
+                    { id = cm.character.ID, label = cm.character.Name +
+                        (choice.abilityCheck?.enabled == true && QuestManager.Instance.GetCurrentRouteNode().encounterInsightSucceeded ?
+                            $" ({QuestEncounterResolver.GetSuccessChance(choice, cm):0}%)" : "") }).ToList();
                 if (candidates.Count == 0) { BeginEncounterDecision(); break; }
                 CreateSharedDecision("actor", $"{choice.text.TrimEnd('.', ' ', '\n')}.\n캐릭터를 선택하세요.", candidates, choiceIndex);
                 break;
@@ -260,10 +317,15 @@ public partial class MultiplayerSession
         {
         sharedResolution = choiceIndex < 0
             ? new QuestEncounterResolution { message = "특별한 일은 일어나지 않았습니다." }
-            : QuestEncounterResolver.Resolve(QuestManager.Instance.GetOrAssignCurrentEncounter().choices[choiceIndex], actor);
+            : QuestEncounterResolver.Resolve(QuestManager.Instance.GetOrAssignCurrentEncounter().choices[choiceIndex], actor, serverExpedition);
             serverExpedition.pendingLoot.AddRange(player.expeditionStorage);
         }
         finally { player.expeditionStorage = inventory; }
+        if (sharedResolution.retryChoice)
+        {
+            BeginEncounterDecision();
+            return;
+        }
         CaptureExpeditionCharacters();
         serverExpedition.phase = ExpeditionPhase.Result;
         serverExpedition.resolution = sharedResolution;

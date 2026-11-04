@@ -62,7 +62,7 @@ public partial class MultiplayerSession : MonoBehaviour
         public string formation;
     }
 
-    private const string RoomVersion = "LL-coop-friendly-7";
+    private const string RoomVersion = "LL-coop-merchant-13";
     private readonly Dictionary<int, RoomMemberMessage> members = new();
     private int capacity = 4;
     private int transportIndex;
@@ -642,28 +642,48 @@ public partial class MultiplayerSession : MonoBehaviour
     {
         if (Instance != this) return;
         Instance = null;
-        if (networkManager == null)
-            return;
-        networkManager.ClientManager.OnAuthenticated -= OnAuthenticated;
-        networkManager.ClientManager.OnClientConnectionState -= OnClientState;
-        networkManager.ServerManager.OnServerConnectionState -= OnServerState;
-        networkManager.ServerManager.OnRemoteConnectionState -= OnRemoteState;
-        networkManager.ServerManager.UnregisterBroadcast<RoomMemberMessage>(OnMemberMessage);
-        networkManager.ClientManager.UnregisterBroadcast<RoomStateMessage>(OnRoomState);
-        networkManager.ServerManager.UnregisterBroadcast<FormationMessage>(OnFormationMessage);
-        networkManager.ServerManager.UnregisterBroadcast<ExpeditionCommand>(OnExpeditionCommand);
-        networkManager.ClientManager.UnregisterBroadcast<ExpeditionMessage>(OnExpeditionMessage);
-        networkManager.ServerManager.UnregisterBroadcast<BattleCommand>(OnBattleCommand);
-        networkManager.ClientManager.UnregisterBroadcast<BattleMessage>(OnBattleMessage);
-        networkManager.ServerManager.UnregisterBroadcast<FriendlyMatchCommand>(OnFriendlyMatchCommand);
-        if (steamInitialized)
+        try
         {
-            if (lobby.IsValid())
-                SteamMatchmaking.LeaveLobby(lobby);
-            lobbyCreated.Dispose();
-            lobbyEntered.Dispose();
-            joinRequested.Dispose();
-            SteamAPI.Shutdown();
+            if (networkManager != null)
+            {
+                if (networkManager.ClientManager != null)
+                {
+                    networkManager.ClientManager.OnAuthenticated -= OnAuthenticated;
+                    networkManager.ClientManager.OnClientConnectionState -= OnClientState;
+                    networkManager.ClientManager.UnregisterBroadcast<RoomStateMessage>(OnRoomState);
+                    networkManager.ClientManager.UnregisterBroadcast<ExpeditionMessage>(OnExpeditionMessage);
+                    networkManager.ClientManager.UnregisterBroadcast<BattleMessage>(OnBattleMessage);
+                }
+                if (networkManager.ServerManager != null)
+                {
+                    networkManager.ServerManager.OnServerConnectionState -= OnServerState;
+                    networkManager.ServerManager.OnRemoteConnectionState -= OnRemoteState;
+                    networkManager.ServerManager.UnregisterBroadcast<RoomMemberMessage>(OnMemberMessage);
+                    networkManager.ServerManager.UnregisterBroadcast<FormationMessage>(OnFormationMessage);
+                    networkManager.ServerManager.UnregisterBroadcast<ExpeditionCommand>(OnExpeditionCommand);
+                    networkManager.ServerManager.UnregisterBroadcast<BattleCommand>(OnBattleCommand);
+                    networkManager.ServerManager.UnregisterBroadcast<FriendlyMatchCommand>(OnFriendlyMatchCommand);
+                }
+            }
+        }
+        finally
+        {
+            if (steamInitialized)
+            {
+                steamInitialized = false;
+                try
+                {
+                    if (lobby.IsValid())
+                        SteamMatchmaking.LeaveLobby(lobby);
+                    lobbyCreated?.Dispose();
+                    lobbyEntered?.Dispose();
+                    joinRequested?.Dispose();
+                }
+                finally
+                {
+                    SteamAPI.Shutdown();
+                }
+            }
         }
     }
 }

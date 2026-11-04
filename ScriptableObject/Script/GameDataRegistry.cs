@@ -8,6 +8,8 @@ public class GameDataRegistry : MonoBehaviour
 
     [Header("Items")]
     public List<ItemDefinitionSO> items = new();
+    public List<MaterialPropertyDefinitionSO> materialProperties = new();
+    public List<AlchemyRecipeSO> alchemyRecipes = new();
 
     [Header("Skills")]
     public List<SkillDefinitionSO> skills = new();
@@ -145,6 +147,14 @@ public class GameDataRegistry : MonoBehaviour
             }
         }
 
+
+        foreach (ItemDefinitionSO item in items)
+        {
+            if (item is not MaterialDefinitionSO material || material.legacyVariants == null) continue;
+            foreach (var legacy in material.legacyVariants)
+                if (legacy != null && legacy.itemUid > 0 && !itemMap.ContainsKey(legacy.itemUid))
+                    itemMap.Add(legacy.itemUid, material);
+        }
 
         foreach (SkillDefinitionSO skill in skills)
         {
@@ -311,6 +321,9 @@ public class GameDataRegistry : MonoBehaviour
 
     #region Status Effect
 
+    public List<StatusEffectDefinitionSO> GetExpeditionStatuses() => statusEffects.FindAll(s =>
+        s != null && s.durationType == StatusDurationType.Expedition && s.effectType == StatusEffectType.ExpeditionModifier);
+
     public StatusEffectDefinitionSO GetStatusEffect(int id)
     {
         statusEffectMap.TryGetValue(id, out StatusEffectDefinitionSO result);
@@ -322,6 +335,11 @@ public class GameDataRegistry : MonoBehaviour
 
 
     #region Item / Equipment
+
+    public MaterialPropertyDefinitionSO GetMaterialProperty(int id)
+    {
+        return materialProperties.Find(property => property != null && property.id == id);
+    }
 
     public ItemDefinitionSO GetItem(int uid)
     {
@@ -362,6 +380,12 @@ public class GameDataRegistry : MonoBehaviour
 
     public SkillDefinitionSO GetSkill(int uid)
     {
+        // 이전 원정에 저장된 종별 방어·회피 UID.
+        switch (uid)
+        {
+            case 4013: case 4023: case 4033: case 4043: uid = 4003; break;
+            case 4014: case 4024: case 4034: case 4044: uid = 4004; break;
+        }
         skillMap.TryGetValue(uid, out SkillDefinitionSO skill);
 
         return skill;

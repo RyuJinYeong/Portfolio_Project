@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -15,6 +16,26 @@ public static class SaveMapper
             playerName = src.playerName,
             level = src.level,
             gold = src.gold,
+            expeditionGold = src.expeditionGold,
+            reservedExpeditionId = src.reservedExpeditionId,
+            reservedTravelGold = src.reservedTravelGold,
+            reservedSupplyCost = src.reservedSupplyCost,
+            supplies = src.supplies,
+            acceptedQuest = GreedDungeon.Copy(src.acceptedQuest),
+            learnedEquipmentRecipes = src.learnedEquipmentRecipes?.Distinct().ToList() ?? new List<int>(),
+            townShopStock = src.townShopStock?.Select(SharedInventoryUtility.CloneInventorySlot).ToList(),
+            townShopBuyback = src.townShopBuyback == null ? new List<TownShopBuybackItem>() :
+                Newtonsoft.Json.JsonConvert.DeserializeObject<List<TownShopBuybackItem>>(
+                    Newtonsoft.Json.JsonConvert.SerializeObject(src.townShopBuyback)),
+            dispatches = GreedDungeon.Copy(src.dispatches ?? new List<DispatchData>()),
+            facilityGoal = src.facilityGoal,
+            expeditionReport = src.expeditionReport == null ? null : Newtonsoft.Json.JsonConvert.DeserializeObject<ExpeditionReportData>(
+                Newtonsoft.Json.JsonConvert.SerializeObject(src.expeditionReport)),
+            facilityLevels = new[] { src.GetFacilityLevel(CompanyFacilityType.Storage),
+                src.GetFacilityLevel(CompanyFacilityType.Quarters),
+                src.GetFacilityLevel(CompanyFacilityType.QuestOffice),
+                src.GetFacilityLevel(CompanyFacilityType.Recruitment), src.GetFacilityLevel(CompanyFacilityType.Dispatch),
+                src.GetFacilityLevel(CompanyFacilityType.SupplyPouch) },
             currentStage = src.currentStage,
 
             accountStorage = CloneInventorySlots(src.accountStorage),
@@ -66,6 +87,22 @@ public static class SaveMapper
             playerName = dto.playerName,
             level = dto.level,
             gold = dto.gold,
+            expeditionGold = Mathf.Max(0, dto.expeditionGold),
+            reservedExpeditionId = dto.reservedExpeditionId,
+            reservedTravelGold = Mathf.Max(0, dto.reservedTravelGold),
+            reservedSupplyCost = Mathf.Max(0, dto.reservedSupplyCost),
+            supplies = Mathf.Max(0, dto.supplies),
+            acceptedQuest = GreedDungeon.Copy(dto.acceptedQuest),
+            learnedEquipmentRecipes = dto.learnedEquipmentRecipes?.Where(id => id > 0).Distinct().ToList() ?? new List<int>(),
+            townShopStock = dto.townShopStock?.Select(SharedInventoryUtility.CloneInventorySlot).ToList(),
+            townShopBuyback = dto.townShopBuyback == null ? new List<TownShopBuybackItem>() :
+                Newtonsoft.Json.JsonConvert.DeserializeObject<List<TownShopBuybackItem>>(
+                    Newtonsoft.Json.JsonConvert.SerializeObject(dto.townShopBuyback)),
+            dispatches = GreedDungeon.Copy(dto.dispatches ?? new List<DispatchData>()),
+            facilityGoal = dto.facilityGoal,
+            expeditionReport = dto.expeditionReport == null ? null : Newtonsoft.Json.JsonConvert.DeserializeObject<ExpeditionReportData>(
+                Newtonsoft.Json.JsonConvert.SerializeObject(dto.expeditionReport)),
+            facilityLevels = dto.facilityLevels != null ? (int[])dto.facilityLevels.Clone() : new[] { 1, 1, 1, 1 },
             currentStage = string.IsNullOrEmpty(dto.currentStage) ? "Town" : dto.currentStage,
 
             accountStorage = CloneInventorySlots(dto.accountStorage),
@@ -157,7 +194,8 @@ public static class SaveMapper
             result.Add(new PositionEntry
             {
                 characterId = position.characterId,
-                isFront = position.isFront
+                isFront = position.isFront,
+                formationLane = position.formationLane
             });
         }
 
@@ -179,11 +217,12 @@ public static class SaveMapper
             if (slot.itemUid <= 0 || slot.count <= 0)
                 continue;
 
-            result.Add(new InventorySlotData
+            result.Add(MaterialInstanceData.NormalizeSlot(new InventorySlotData
             {
                 itemUid = slot.itemUid,
                 count = slot.count,
                 equipmentInstanceId = slot.equipmentInstanceId,
+                ownerId = slot.ownerId,
                 essenceQuestId = slot.essenceQuestId,
                 essenceMonsterRoleId = slot.essenceMonsterRoleId,
                 essenceMonsterName = slot.essenceMonsterName,
@@ -192,8 +231,11 @@ public static class SaveMapper
                 essenceTraitCountRevealed = slot.essenceTraitCountRevealed,
                 essenceTraitAppraisals = CloneEssenceTraitAppraisals(
                     slot.essenceTraitAppraisals),
+                material = slot.material?.Clone(),
+                potion = slot.potion?.Clone(),
+                craftingLocked = slot.craftingLocked,
                 skillBookSkillUid = slot.skillBookSkillUid
-            });
+            }));
         }
 
         return result;
@@ -215,6 +257,7 @@ public static class SaveMapper
             result.Add(new LostExpeditionInventoryData
             {
                 sourceQuestId = inventory.sourceQuestId,
+                gold = inventory.gold,
                 characterIds = inventory.characterIds != null
                     ? new List<string>(inventory.characterIds)
                     : new List<string>(),
@@ -296,6 +339,10 @@ public static class SaveMapper
                 ? null
                 : new ActiveQuestRuntime
                 {
+                    greed = GreedDungeon.Copy(qm.active.greed),
+                    stageConditionRemoved = qm.active.stageConditionRemoved,
+                    conditionSourceNodeId = qm.active.conditionSourceNodeId,
+                    expeditionStatuses = GreedDungeon.Copy(qm.active.expeditionStatuses),
                     def = qm.active.def,
                     status = qm.active.status,
                     leaderCharacterId = qm.active.leaderCharacterId,
@@ -346,6 +393,10 @@ public static class SaveMapper
             ? null
             : new ActiveQuestRuntime
             {
+                greed = GreedDungeon.Copy(dto.active.greed),
+                stageConditionRemoved = dto.active.stageConditionRemoved,
+                conditionSourceNodeId = dto.active.conditionSourceNodeId,
+                expeditionStatuses = GreedDungeon.Copy(dto.active.expeditionStatuses) ?? new(),
                 def = dto.active.def,
                 status = dto.active.status,
                 leaderCharacterId = dto.active.leaderCharacterId,
@@ -389,6 +440,8 @@ public static class SaveMapper
                     : new List<int>(),
                 cleared = node.cleared,
                 encounterId = node.encounterId,
+                merchantStock = GreedDungeon.Copy(node.merchantStock),
+                merchantInventories = GreedDungeon.Copy(node.merchantInventories),
                 encounterResolved = node.encounterResolved,
                 encounterMonsterRoleIds = node.encounterMonsterRoleIds != null
                     ? new List<int>(node.encounterMonsterRoleIds)
@@ -448,6 +501,8 @@ public static class SaveMapper
 
             personality = (int)c.personality,
             belonging = c.Belonging,
+            belongingRemainder = c.BelongingRemainder,
+            lastBelongingMissionId = c.LastBelongingMissionId,
             morale = c.Morale,
 
             isMale = c.customizationData?.IsMale ?? true,
@@ -467,6 +522,8 @@ public static class SaveMapper
             currentHp = c.CurrentHp,
             currentStamina = c.CurrentStamina,
             currentMentality = c.CurrentMentality,
+            potionTolerance = c.PotionTolerance,
+            potionPoisons = c.PotionPoisons?.Where(p => p != null).Select(p => p.Clone()).ToList() ?? new List<PotionPoisonData>(),
 
             originBaseStats = c.OriginBaseStats?.Copy(),
             originSpecialStats = c.OriginSpecialStats?.Copy(),
@@ -544,6 +601,8 @@ public static class SaveMapper
 
             personality = (Personality)dto.personality,
             Belonging = dto.belonging,
+            BelongingRemainder = Mathf.Clamp(dto.belongingRemainder, 0f, 0.9999f),
+            LastBelongingMissionId = dto.lastBelongingMissionId,
             Morale = dto.morale,
 
             customizationData = new CustomizationData
@@ -585,9 +644,12 @@ public static class SaveMapper
             LastStandUsed = dto.lastStandUsed,
             CurrentHp = dto.currentHp,
             CurrentStamina = dto.currentStamina,
-            CurrentMentality = dto.currentMentality
+            CurrentMentality = dto.currentMentality,
+            PotionTolerance = Mathf.Clamp(dto.potionTolerance, 0, PotionEffects.MaximumTolerance),
+            PotionPoisons = dto.potionPoisons?.Where(p => p != null && (p.stack > 0 || (p.damage > 0 && p.rounds > 0))).Select(p => p.Clone()).ToList() ?? new List<PotionPoisonData>()
         };
 
+        StatusEffectProcessor.SyncPoisonStatus(c);
         c.PhysicalDamageMultiplier = dto.physicalDamageMultiplier > 0f ? dto.physicalDamageMultiplier : 1f;
         c.MagicalDamageMultiplier = dto.magicalDamageMultiplier > 0f ? dto.magicalDamageMultiplier : 1f;
         c.AttackSpeedMultiplier = dto.attackSpeedMultiplier > 0f ? dto.attackSpeedMultiplier : 1f;

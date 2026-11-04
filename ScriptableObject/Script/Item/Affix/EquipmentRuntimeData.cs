@@ -11,6 +11,9 @@ public class EquipmentRuntimeData
     public string displayName;
     public int tier;
     public EquipmentRarity rarity;
+    public int qualityPercent = -1;
+
+    public string QualityText => qualityPercent >= 0 ? $"품질 {qualityPercent}%" : "품질 미산정";
 
     public EquipmentType equipType;
 

@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -31,6 +31,8 @@ public class QuestPanel : MonoBehaviour
 
     void OnEnable()
     {
+        var accepted = PlayerManager.Instance?.GetCurrentPlayerData()?.acceptedQuest;
+        if (accepted != null) selectedQuestId = accepted.id;
         if (abandonButton == null)
         {
             Transform abandonButtonTransform =
@@ -69,6 +71,7 @@ public class QuestPanel : MonoBehaviour
 
     void OnDisable()
     {
+        if (preferencePanel != null) preferencePanel.SetActive(false);
         if (QuestManager.Instance != null)
         {
             QuestManager.Instance.OnBoardChanged -= Rebuild;
@@ -114,7 +117,7 @@ public class QuestPanel : MonoBehaviour
 
         ClearCards();
 
-        var list = QuestManager.Instance.board;
+        var list = QuestManager.Instance.board.FindAll(e => e.def?.isGreedDungeon != true);
 
         int pageCount = GetPageCount();
         currentPage = Mathf.Clamp(currentPage, 0, pageCount - 1);
@@ -164,7 +167,7 @@ public class QuestPanel : MonoBehaviour
     {
         int count = QuestManager.Instance != null &&
                     QuestManager.Instance.board != null
-            ? QuestManager.Instance.board.Count
+            ? QuestManager.Instance.board.FindAll(e => e.def?.isGreedDungeon != true).Count
             : 0;
 
         return Mathf.Max(
@@ -223,9 +226,14 @@ public class QuestPanel : MonoBehaviour
 
     void HandleAccept(QuestBoardEntry entry)
     {
-        // 파티 구성 화면으로 넘겨 상층에서
-        // QuestManager.Instance.Accept(questId, leaderId, partyIds) 호출하도록 위임
-        OnAcceptRequest?.Invoke(entry.def);
+        if (entry?.def == null) return;
+        if (!QuestManager.Instance.TrySetAcceptedQuest(entry.def))
+        {
+            var label = detailView?.acceptButton?.GetComponentInChildren<TMP_Text>();
+            if (label != null) label.text = "수락 실패 · 재시도";
+            return;
+        }
+        OnAcceptRequest?.Invoke(PlayerManager.Instance.GetCurrentPlayerData().acceptedQuest);
     }
 
     void HandleSelect(QuestBoardEntry entry)

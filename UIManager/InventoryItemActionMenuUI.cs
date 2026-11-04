@@ -16,6 +16,10 @@ public class InventoryItemActionMenuUI : MonoBehaviour
     public Button discardButton;
     public Button dismissButton;
     public Button targetButtonTemplate;
+    public Button craftingLockButton;
+    public GameObject craftingLockLabel;
+    public GameObject craftingUnlockLabel;
+    public GameObject craftingLockError;
 
     private readonly List<Button> targetButtons = new();
     private readonly List<CharacterManager> targets = new();
@@ -26,6 +30,7 @@ public class InventoryItemActionMenuUI : MonoBehaviour
     private Action discardRequested;
     private Vector2 pointerLocalPosition;
     private bool actionPanelOpensRight;
+    private InventorySlotData selectedSlot;
 
     private void Awake()
     {
@@ -43,6 +48,8 @@ public class InventoryItemActionMenuUI : MonoBehaviour
 
         if (discardButton != null)
             discardButton.onClick.AddListener(Discard);
+        if (craftingLockButton != null)
+            craftingLockButton.onClick.AddListener(ToggleCraftingLock);
     }
 
     public void Open(
@@ -55,7 +62,17 @@ public class InventoryItemActionMenuUI : MonoBehaviour
         Action onSell,
         Action onDiscard)
     {
+        if (GreedDungeon.GetTicketTier(slot?.itemUid ?? 0) > 0 && directTargetSelection)
+        {
+            Close();
+            GreedDungeon.OpenTicket(slot);
+            return;
+        }
+        var session = MultiplayerSession.Instance;
+        if (session?.InExpedition == true && !string.IsNullOrEmpty(slot?.ownerId) && slot.ownerId != session.LocalProfileId)
+        { Close(); return; }
         ClearTargets();
+        selectedSlot = slot;
 
         if (slot != null && slot.IsMonsterEssence() && !slot.essenceAppraised)
             directTargetSelection = false;
@@ -76,7 +93,9 @@ public class InventoryItemActionMenuUI : MonoBehaviour
         {
             foreach (CharacterManager target in availableTargets)
             {
-                if (target != null && target.character != null)
+                if (target != null && target.character != null &&
+                    (session?.InExpedition != true || string.IsNullOrEmpty(slot?.ownerId) ||
+                     session.Expedition.party.Exists(p => p.ownerId == session.LocalProfileId && p.character.id == target.character.ID)))
                     targets.Add(target);
             }
         }
@@ -92,12 +111,19 @@ public class InventoryItemActionMenuUI : MonoBehaviour
                            appraiseRequested != null;
         bool canSell = allowSell && item != null && item.tradeable;
         bool canDiscard = item != null && item.deletable;
+        bool protectedMaterial = item is MaterialDefinitionSO && slot.craftingLocked;
+        bool canLock = item is MaterialDefinitionSO && PlayerManager.Instance?.CanManageCompany == true &&
+            PlayerManager.Instance.GetCurrentPlayerData().accountStorage?.Contains(slot) == true;
+        if (craftingLockButton != null) craftingLockButton.gameObject.SetActive(canLock);
+        if (craftingLockLabel != null) craftingLockLabel.SetActive(!protectedMaterial);
+        if (craftingUnlockLabel != null) craftingUnlockLabel.SetActive(protectedMaterial);
+        if (craftingLockError != null) craftingLockError.SetActive(false);
 
         if (!directTargetSelection &&
             !canUseOrEquip &&
             !canAppraise &&
             !canSell &&
-            !canDiscard)
+            !canDiscard && !canLock)
         {
             Close();
             return;
@@ -123,10 +149,16 @@ public class InventoryItemActionMenuUI : MonoBehaviour
         }
 
         if (sellButton != null)
+        {
             sellButton.gameObject.SetActive(canSell);
+            sellButton.interactable = !protectedMaterial;
+        }
 
         if (discardButton != null)
+        {
             discardButton.gameObject.SetActive(canDiscard);
+            discardButton.interactable = !protectedMaterial;
+        }
 
         gameObject.SetActive(true);
         transform.SetAsLastSibling();
@@ -181,6 +213,22 @@ public class InventoryItemActionMenuUI : MonoBehaviour
             if (label != null)
                 label.text = $"{target.character.Name}에게 {actionName}";
 
+            var preview = button.GetComponent<PotionTargetPreview>();
+            if (preview != null)
+            {
+                preview.slot = targetAction == useOrEquipRequested ? selectedSlot : null;
+                preview.target = target;
+            }
+            if (targetAction == useOrEquipRequested && selectedSlot != null &&
+                GameDataRegistry.Instance.GetItem(selectedSlot.itemUid) is ConsumableDefinitionSO definition)
+            {
+                var potion = PotionEffects.Resolve(selectedSlot, definition);
+                if (potion != null)
+                    button.interactable = PotionEffects.CanUse(target.character, potion) &&
+                        TurnManager.Instance?.IsBattleInProgress != true &&
+                        (MultiplayerSession.Instance?.InExpedition != true ||
+                         MultiplayerSession.Instance.Expedition?.phase == MultiplayerSession.ExpeditionPhase.Map);
+            }
             CharacterManager capturedTarget = target;
             button.onClick.RemoveAllListeners();
             button.onClick.AddListener(() => InvokeTargetAction(capturedTarget));
@@ -213,6 +261,13 @@ public class InventoryItemActionMenuUI : MonoBehaviour
 
     private void ShowTargetPanel()
     {
+        if (GreedDungeon.GetTicketTier(selectedSlot?.itemUid ?? 0) > 0)
+        {
+            var ticket = selectedSlot;
+            Close();
+            GreedDungeon.OpenTicket(ticket);
+            return;
+        }
         if (targetPanel == null || targets.Count == 0)
             return;
 
@@ -260,6 +315,27 @@ public class InventoryItemActionMenuUI : MonoBehaviour
         Action callback = sellRequested;
         Close();
         callback?.Invoke();
+    }
+
+    private void ToggleCraftingLock()
+    {
+        var manager = PlayerManager.Instance;
+        var player = manager?.GetCurrentPlayerData();
+        if (manager?.CanManageCompany != true || selectedSlot == null ||
+            player.accountStorage?.Contains(selectedSlot) != true ||
+            GameDataRegistry.Instance?.GetItem(selectedSlot.itemUid) is not MaterialDefinitionSO ||
+            MultiplayerSession.Instance?.IsFriendlyStakeLocked(selectedSlot) == true) return;
+        selectedSlot.craftingLocked = !selectedSlot.craftingLocked;
+        if (!manager.TrySavePlayerData())
+        {
+            selectedSlot.craftingLocked = !selectedSlot.craftingLocked;
+            if (craftingLockLabel != null) craftingLockLabel.SetActive(false);
+            if (craftingUnlockLabel != null) craftingUnlockLabel.SetActive(false);
+            if (craftingLockError != null) craftingLockError.SetActive(true);
+            return;
+        }
+        Close();
+        SharedInventoryUtility.NotifyInventoryChanged();
     }
 
     private void Discard()

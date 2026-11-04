@@ -115,12 +115,15 @@ public static class MercenaryGenerator
         System.Random random = new System.Random(System.Guid.NewGuid().GetHashCode());
         int remainingOfferCount = Mathf.Max(
             0,
-            GameDataRegistry.Instance.recruitmentOfferCount -
+            playerData.RecruitmentCapacity -
             playerData.recruitmentCandidates.Count);
-        int offerCount = Mathf.Min(remainingOfferCount, candidates.Count);
+        int offerCount = remainingOfferCount;
 
         for (int i = 0; i < offerCount; i++)
         {
+            if (candidates.Count == 0)
+                foreach (MercenaryDefinitionSO available in definitions)
+                    if (available != null) candidates.Add(available);
             int index = random.Next(0, candidates.Count);
             MercenaryDefinitionSO definition = candidates[index];
             candidates.RemoveAt(index);
@@ -324,6 +327,7 @@ public static class MercenaryGenerator
         List<TraitDefinitionSO> candidates = GameDataRegistry.Instance.GetAllTraits()
             .FindAll(trait =>
                 trait != null &&
+                !trait.excludeFromRandomPool &&
                 trait.polarity == TraitPolarity.Positive &&
                 trait.defaultAcquireGrade == TraitGrade.C &&
                 !character.HasCharacterTrait(trait.id));

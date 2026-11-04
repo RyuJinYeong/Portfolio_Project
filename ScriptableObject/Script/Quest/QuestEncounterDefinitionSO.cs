@@ -2,6 +2,14 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 
+public enum QuestEncounterCategory
+{
+    Unspecified,
+    Benefit,
+    Tradeoff,
+    Risk
+}
+
 public enum QuestEncounterEffectType
 {
     None,
@@ -10,7 +18,9 @@ public enum QuestEncounterEffectType
     TemporaryStatModifier,
     RandomEquipment,
     StartBattle,
-    RandomRegisteredItem
+    RandomRegisteredItem,
+    RandomCraftingMaterial,
+    RandomEquipmentRecipe
 }
 
 public enum QuestEncounterTargetScope
@@ -77,6 +87,8 @@ public class QuestEncounterOutcomeData
     public QuestEncounterEffectType effectType;
     public QuestEncounterTargetScope targetScope;
 
+    [Range(0, 100)] public int recoveryPercent = 20;
+
     [Header("Permanent Stat Change")]
     public List<StatRequirementType> candidateStats = new();
     public int minAmount;
@@ -84,6 +96,7 @@ public class QuestEncounterOutcomeData
 
     [Header("Temporary Expedition Effect")]
     public string temporaryEffectName;
+    public bool applyTemporaryModifierWithReward;
     [Min(1)] public int durationRooms = 1;
     public CharacterStats temporaryStatModifiers = new();
 
@@ -95,6 +108,13 @@ public class QuestEncounterOutcomeData
     public List<int> itemUids = new();
     [Min(1)] public int itemCount = 1;
 
+    [Header("Crafting Supplies")]
+    public MaterialCategory materialCategories = MaterialCategory.Metal | MaterialCategory.Wood |
+        MaterialCategory.Hide | MaterialCategory.Fiber | MaterialCategory.Tendon | MaterialCategory.Crystal |
+        MaterialCategory.Blood | MaterialCategory.Herb | MaterialCategory.Catalyst | MaterialCategory.Stone;
+    [Range(0f, 100f)] public float materialUncommonChancePercent = 25f;
+    [Range(0f, 100f)] public float bonusMaterialChancePercent;
+
     [Header("Battle")]
     public List<int> monsterRoleIds = new();
 }
@@ -104,6 +124,7 @@ public class QuestEncounterChoiceData
 {
     public string text;
     public bool requiresCharacter;
+    [Min(0)] public int supplyCostPerMember;
     [Range(0f, 100f)] public float randomSkillChancePercent;
     public QuestEncounterAbilityCheckData abilityCheck = new();
     public List<QuestEncounterOutcomeData> outcomes = new();
@@ -114,6 +135,7 @@ public class QuestEncounterChoiceData
 public class QuestEncounterDefinitionSO : ScriptableObject
 {
     public string encounterId;
+    public QuestEncounterCategory category;
     public QuestRouteNodeType nodeType = QuestRouteNodeType.RandomEncounter;
     [Min(1)] public int weight = 1;
 

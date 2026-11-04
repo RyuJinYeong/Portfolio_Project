@@ -17,5 +17,6 @@ public class QuestStageDefinitionSO : ScriptableObject
     public List<string> monsterTags = new();
 
     [Header("Stage Status Effects")]
+    [Tooltip("의뢰 생성 시 선택할 Expedition / ExpeditionModifier 상태이상 UID 후보")]
     public List<int> statusEffectIds = new();
 }

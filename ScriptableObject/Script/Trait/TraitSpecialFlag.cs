@@ -1,4 +1,4 @@
-public enum TraitSpecialFlag
+﻿public enum TraitSpecialFlag
 {
     None,
 
@@ -15,5 +15,18 @@ public enum TraitSpecialFlag
     RestPerformer,
     CannotCounter,
     FearOfBlades,
-    LastStand
+    LastStand,
+    Blacksmith,
+    Alchemist,
+    Logger,
+    Miner,
+    Herbalist,
+    Hunter,
+    SelfPreservation,
+    Flustered,
+    Regeneration,
+    AcidBlood,
+    PoisonResistance,
+    ToxicBlood,
+    PoorAbsorption
 }

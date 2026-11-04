@@ -104,6 +104,22 @@ public class InventoryItemTooltipUI : MonoBehaviour
         CharacterManager comparisonCharacter,
         Vector2 screenPosition)
     {
+        Show(slot, comparisonCharacter, screenPosition, null, false, 0, null);
+    }
+
+    public void ShowShop(InventorySlotData slot, RectTransform shop, bool buying, int unitPrice, string restriction)
+    {
+        string hint = $"{(buying ? "재고" : "보유")} {slot.count}개\n" +
+            (string.IsNullOrEmpty(restriction)
+                ? $"우클릭: 1개 {(buying ? "구매" : "판매")}\n" +
+                  $"Shift + 우클릭: {slot.count}개 전체 {(buying ? "구매" : "판매")} · {(long)unitPrice * slot.count:N0} G"
+                : restriction);
+        Show(slot, null, Vector2.zero, shop, buying, unitPrice, hint);
+    }
+
+    private void Show(InventorySlotData slot, CharacterManager comparisonCharacter, Vector2 screenPosition,
+        RectTransform shop, bool buying, int unitPrice, string shopHint)
+    {
         if (slot == null || GameDataRegistry.Instance == null)
             return;
 
@@ -115,6 +131,7 @@ public class InventoryItemTooltipUI : MonoBehaviour
         EquipmentRuntimeData equipment = item is EquipmentDefinitionSO
             ? EquipmentRuntimeResolver.Resolve(slot.itemUid, slot.equipmentInstanceId)
             : null;
+        var displayedPotion = item is ConsumableDefinitionSO potionDefinition ? PotionEffects.Resolve(slot, potionDefinition) : null;
 
         if (nameText != null)
         {
@@ -136,7 +153,8 @@ public class InventoryItemTooltipUI : MonoBehaviour
         if (qualityText != null)
         {
             qualityText.text = equipment != null
-                ? $"티어 {equipment.tier} · {GetRarityText(equipment.rarity)}"
+                ? $"티어 {equipment.tier} · {GetRarityText(equipment.rarity)} · {equipment.QualityText}"
+                : displayedPotion != null ? (slot.potion != null ? $"{slot.potion.grade}급 · " : "") + displayedPotion.QualityText
                 : slot.count > 1
                     ? $"보유 수량 {slot.count}"
                     : "";
@@ -152,7 +170,8 @@ public class InventoryItemTooltipUI : MonoBehaviour
 
         if (priceText != null)
         {
-            priceText.text = SharedInventoryUtility.GetSalePrice(slot).ToString("N0");
+            priceText.text = shop != null ? $"1개 {(buying ? "구매가" : "판매가")} {unitPrice:N0}" :
+                SharedInventoryUtility.GetSalePrice(slot).ToString("N0");
             float priceWidth = Mathf.Ceil(priceText.preferredWidth);
             priceText.rectTransform.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, priceWidth);
             if (priceText.transform.parent is RectTransform currencyRect)
@@ -188,6 +207,12 @@ public class InventoryItemTooltipUI : MonoBehaviour
                 : equipment != null
                     ? item.description?.Trim()
                     : GetItemDescription(slot, item);
+            if (comparisonCharacter != null && item is ConsumableDefinitionSO consumable)
+            {
+                var potion = PotionEffects.Resolve(slot, consumable);
+                if (potion != null) descriptionText.text += "\n\n" + PotionEffects.DescribeUse(comparisonCharacter.character, potion);
+            }
+            if (shop != null) descriptionText.text += "\n\n" + shopHint;
         }
 
         PopulateStats(
@@ -226,7 +251,25 @@ public class InventoryItemTooltipUI : MonoBehaviour
                                 controller.equipmentWindow != null &&
                                 controller.equipmentWindow.gameObject.activeInHierarchy;
 
-        if (fixedToEquipment)
+        if (shop != null)
+        {
+            Canvas.ForceUpdateCanvases();
+            Canvas canvas = GetComponentInParent<Canvas>()?.rootCanvas;
+            Camera camera = canvas != null && canvas.renderMode != RenderMode.ScreenSpaceOverlay ? canvas.worldCamera : null;
+            Vector3[] corners = new Vector3[4]; shop.GetWorldCorners(corners);
+            Vector3 edge = buying ? (corners[2] + corners[3]) * .5f : (corners[0] + corners[1]) * .5f;
+            RectTransformUtility.ScreenPointToLocalPointInRectangle(rootRect,
+                RectTransformUtility.WorldToScreenPoint(camera, edge), camera, out Vector2 point);
+            panelRect.anchorMin = panelRect.anchorMax = new Vector2(.5f, .5f);
+            panelRect.pivot = new Vector2(buying ? 0f : 1f, .5f);
+            point.x += buying ? 12f : -12f;
+            point.x = Mathf.Clamp(point.x, rootRect.rect.xMin + panelRect.rect.width * panelRect.pivot.x,
+                rootRect.rect.xMax - panelRect.rect.width * (1f - panelRect.pivot.x));
+            float halfHeight = Mathf.Min(panelRect.rect.height * .5f, rootRect.rect.height * .5f);
+            point.y = Mathf.Clamp(point.y, rootRect.rect.yMin + halfHeight, rootRect.rect.yMax - halfHeight);
+            panelRect.anchoredPosition = point;
+        }
+        else if (fixedToEquipment)
             UpdateEquipmentPosition(controller);
         else
             UpdatePosition(screenPosition);
@@ -237,6 +280,7 @@ public class InventoryItemTooltipUI : MonoBehaviour
         ItemDefinitionSO item,
         EquipmentRuntimeData equipment)
     {
+        if (!string.IsNullOrEmpty(slot?.potion?.generatedName)) return slot.potion.generatedName;
         if (slot != null && slot.IsMonsterEssence() &&
             !string.IsNullOrEmpty(slot.essenceMonsterName))
         {
@@ -252,6 +296,7 @@ public class InventoryItemTooltipUI : MonoBehaviour
                 return $"{skill.skillName} 스킬북";
         }
 
+        if (item is MaterialDefinitionSO material) return material.GetDisplayName(slot);
         return equipment != null && !string.IsNullOrEmpty(equipment.displayName)
             ? equipment.displayName
             : item.itemName;
@@ -283,6 +328,12 @@ public class InventoryItemTooltipUI : MonoBehaviour
             }
         }
 
+        if (item is MaterialDefinitionSO) return item.description + "\n\n" + TooltipManager.MaterialDescription(slot);
+        if (item is ConsumableDefinitionSO consumable)
+        {
+            var potion = PotionEffects.Resolve(slot, consumable);
+            if (potion != null) return item.description + "\n\n" + PotionEffects.Describe(potion);
+        }
         return item.description;
     }
 
@@ -594,6 +645,8 @@ public class InventoryItemTooltipUI : MonoBehaviour
         AppendValue(builder, "마법 스킬 특화", candidate.MagicSpecialization, current.MagicSpecialization, compare, "%");
         AppendValue(builder, "몬스터 스킬 특화", candidate.MonsterSpecialization, current.MonsterSpecialization, compare, "%");
         AppendValue(builder, "지도 탐지 범위", candidate.MapDetectionRange, current.MapDetectionRange, compare);
+        AppendValue(builder, "골드 획득률", candidate.GoldAcquisitionRateBonus, current.GoldAcquisitionRateBonus, compare, "%");
+        AppendValue(builder, "아이템 드롭률", candidate.ItemDropRateBonus, current.ItemDropRateBonus, compare, "%");
         AppendValue(builder, "처치 시 체력 회복", candidate.KillHpRecovery, current.KillHpRecovery, compare);
         AppendValue(builder, "처치 시 지구력 회복", candidate.KillStaminaRecovery, current.KillStaminaRecovery, compare);
         AppendValue(builder, "처치 시 정신력 회복", candidate.KillMentalityRecovery, current.KillMentalityRecovery, compare);

@@ -29,15 +29,23 @@ public class UIManager : MonoBehaviour
     public GameObject recruitPanel;
     public PartyFormationPanel partyFormationPanel;
     public QuestNodeMapPanel questNodeMapPanel;
+    public ExpeditionMapPanel expeditionMapPanel;
     public GameObject friendlyWagerWindow;
 
     [Header("Global Windows")]
     public LevelGrowthPanel levelGrowthPanel;
+    public GreedDungeonPanel greedDungeonPanel;
+    public GameSettingsPanel settingsPanel;
+    public TownShopPanel wanderingShopPanel;
+    public ExpeditionReportPanel expeditionReportPanel;
+    public Button settingsButton;
     [SerializeField] private GameObject battleDefeatDialog;
     [SerializeField] private Button battleDefeatContinueButton;
     [SerializeField] private GameObject questAbandonDialog;
     [SerializeField] private Button questAbandonCancelButton;
     [SerializeField] private Button questAbandonConfirmButton;
+    [SerializeField] private TMP_Text questAbandonDescription;
+    private string questAbandonDefaultDescription;
     [SerializeField] private BattleLootPanel battleLootPanelPrefab;
     [SerializeField] private InventoryItemActionMenuUI inventoryItemActionMenu;
 
@@ -61,6 +69,8 @@ public class UIManager : MonoBehaviour
 
     QuestPanel _questPanel;
     private bool townWindowSession;
+    private bool facilityOpenedFromTown;
+    private bool facilityReturnToCharacters;
 
     public GameObject turnOrderPanel;  // 상단 턴 큐 패널
     public GameObject characterPortraitPrefab;  // 캐릭터 초상화 프리팹
@@ -68,6 +78,7 @@ public class UIManager : MonoBehaviour
     public TextMeshProUGUI turnTimerText; // 남은 턴 시간을 표시하는 텍스트
 
     public GameObject damageTextPrefab;  // 데미지 텍스트 프리팹
+    private readonly List<TextMeshProUGUI> activeDamageTexts = new();
 
     public Button turnEndButton; // 턴 종료 버튼 추가
     public Button counterTurnEndButton; // 자동 대응 버튼 추가
@@ -151,6 +162,9 @@ public class UIManager : MonoBehaviour
         if (questNodeMapPanel == null)
             questNodeMapPanel = GetComponentInChildren<QuestNodeMapPanel>(true);
 
+        if (expeditionMapPanel == null)
+            expeditionMapPanel = GetComponentInChildren<ExpeditionMapPanel>(true);
+
         if (levelGrowthPanel == null)
             levelGrowthPanel = GetComponentInChildren<LevelGrowthPanel>(true);
 
@@ -163,6 +177,8 @@ public class UIManager : MonoBehaviour
 
     private void OnEnable()
     {
+        if (settingsButton != null && settingsPanel != null)
+            settingsButton.onClick.AddListener(settingsPanel.Open);
         if (Instance == null)
             Instance = this;
 
@@ -189,6 +205,8 @@ public class UIManager : MonoBehaviour
 
     private void OnDisable()
     {
+        if (settingsButton != null && settingsPanel != null)
+            settingsButton.onClick.RemoveListener(settingsPanel.Open);
         if (storageButton != null)
             storageButton.onClick.RemoveListener(OpenCompanyStorage);
 
@@ -245,64 +263,12 @@ public class UIManager : MonoBehaviour
     {
         if (Input.GetKeyDown(KeyCode.Escape))
         {
-            TooltipManager.Instance?.HideTooltip();
-
-            if (friendlyWagerWindow != null && friendlyWagerWindow.activeInHierarchy)
-            {
-                friendlyWagerWindow.SetActive(false);
-                return;
-            }
-
-            MultiplayerRoomPanel roomPanel = GetComponent<MultiplayerRoomPanel>();
-            if (roomPanel != null && roomPanel.panel.activeInHierarchy)
-            {
-                roomPanel.Close();
-                return;
-            }
-
-            if (characterManagementPanel != null &&
-                characterManagementPanel.renameDialog != null &&
-                characterManagementPanel.renameDialog.activeInHierarchy)
-            {
-                characterManagementPanel.CancelRename();
-                return;
-            }
-
-            if (characterTargeting != null && characterTargeting.CancelTargeting())
-                return;
-
-            if (questAbandonDialog != null && questAbandonDialog.activeInHierarchy)
-            {
-                CancelQuestAbandon();
-                return;
-            }
-
-            if (MultiplayerSession.Instance != null && MultiplayerSession.Instance.InExpedition)
-            {
-                if (HasOpenExpeditionDetailWindow())
-                    CloseTopWindow();
-                else
-                    OpenQuestPauseMenu();
-                return;
-            }
-
-            if (!IsInTown() &&
-                QuestManager.Instance != null &&
-                QuestManager.Instance.active != null)
-            {
-                if (HasOpenExpeditionDetailWindow())
-                {
-                    CloseTopWindow();
-                    return;
-                }
-
+            if (EscapeWindow.TryCloseTop()) return;
+            if (characterTargeting != null && characterTargeting.CancelTargeting()) return;
+            if (settingsPanel != null) settingsPanel.Open();
+            else if (!IsInTown() && (QuestManager.Instance?.active != null || MultiplayerSession.Instance?.InExpedition == true))
                 OpenQuestPauseMenu();
-                return;
-            }
-
-            if (townWindowSession)
-                CloseTopWindow();
-            else if (CameraFocusRig.Instance && CameraFocusRig.Instance.isFocused)
+            else if (CameraFocusRig.Instance != null && CameraFocusRig.Instance.isFocused)
                 CameraFocusRig.Instance.FocusHome();
         }
 
@@ -370,6 +336,21 @@ public class UIManager : MonoBehaviour
         BeginTownWindowSession(questFocusKey);
         CloseManagedWindows();
 
+        var accepted = PlayerManager.Instance?.GetCurrentPlayerData()?.acceptedQuest;
+        if (accepted != null && QuestManager.Instance?.active == null && partyFormationPanel != null)
+        {
+            var session = MultiplayerSession.Instance;
+            if (PlayerManager.Instance.SharedCheckpoint?.runtime?.def?.id == accepted.id)
+            {
+                session?.Open();
+                return;
+            }
+            if (session?.Connected == true && (!session.IsHost || session.Formation.savedExpeditionId != null))
+                partyFormationPanel.Open(session.Formation.quest ?? accepted);
+            else partyFormationPanel.Open(accepted);
+            return;
+        }
+
         if (questPanel != null)
             questPanel.SetActive(true);
     }
@@ -381,6 +362,50 @@ public class UIManager : MonoBehaviour
 
         if (recruitPanel != null)
             recruitPanel.SetActive(true);
+    }
+
+    public void OpenExpeditionMap()
+    {
+        if (expeditionMapPanel == null || !IsInTown() || QuestManager.Instance?.active != null ||
+            MultiplayerSession.Instance?.InExpedition == true) return;
+        var session = MultiplayerSession.Instance;
+        if (session?.Connected == true && (!session.IsHost || session.HasOtherParticipants)) return;
+        CloseManagedWindows();
+        if (!PlayerManager.Instance.CanManageCompany) return;
+        expeditionMapPanel.Open();
+    }
+
+    public void OpenTownFacility(int facility)
+    {
+        if (!IsInTown() || PlayerManager.Instance?.CanManageCompany != true || settingsPanel == null) return;
+        bool fromCharacters = facility == 3 && characterManagementPanel != null && characterManagementPanel.gameObject.activeInHierarchy;
+        CloseManagedWindows();
+        switch (facility)
+        {
+            case 0: settingsPanel.forgePanel.Open(); break;
+            case 1: settingsPanel.shopPanel.Open(); break;
+            case 2: settingsPanel.dispatchPanel.Open(); break;
+            case 3: settingsPanel.companyPanel.Open(); break;
+            case 4:
+                inventoryUIController.SetSelectedCharacter(null);
+                SetWindowPosition(inventoryUIController.companyStorageWindow, Vector2.zero);
+                inventoryUIController.OpenCompanyStorage();
+                break;
+            default: return;
+        }
+        facilityOpenedFromTown = facility != 4;
+        facilityReturnToCharacters = fromCharacters;
+    }
+
+    public void ReturnFromFacility()
+    {
+        if (facilityOpenedFromTown)
+        {
+            facilityOpenedFromTown = false;
+            if (facilityReturnToCharacters) { facilityReturnToCharacters = false; OpenCharacterManagement(); }
+            else ReturnToTownCameraWhenIdle();
+        }
+        else settingsPanel.Open();
     }
 
     public void OpenCharacterEquipment(CharacterManager characterManager)
@@ -458,80 +483,23 @@ public class UIManager : MonoBehaviour
 
     public void CloseTopWindow()
     {
-        TooltipManager.Instance?.HideTooltip();
-
-        if (inventoryItemActionMenu != null &&
-            inventoryItemActionMenu.gameObject.activeInHierarchy)
-        {
-            inventoryItemActionMenu.Close();
-            return;
-        }
-
-        if (inventoryUIController != null && IsOpen(inventoryUIController.skillWindow))
-        {
-            inventoryUIController.skillWindow.Close();
-            return;
-        }
-
-        if (inventoryUIController != null && IsOpen(inventoryUIController.equipmentWindow))
-        {
-            inventoryUIController.equipmentWindow.Close();
-            return;
-        }
-
-        if (inventoryUIController != null && IsOpen(inventoryUIController.companyStorageWindow))
-        {
-            inventoryUIController.companyStorageWindow.Close();
-            return;
-        }
-
-        if (inventoryUIController != null && IsOpen(inventoryUIController.expeditionInventoryWindow))
-        {
-            inventoryUIController.expeditionInventoryWindow.Close();
-            return;
-        }
-
-        if (characterManagementPanel != null &&
-            characterManagementPanel.gameObject.activeInHierarchy)
-        {
-            characterManagementPanel.gameObject.SetActive(false);
-            return;
-        }
-
-        if (partyManagementPanel != null &&
-            partyManagementPanel.gameObject.activeInHierarchy)
-        {
-            partyManagementPanel.gameObject.SetActive(false);
-            return;
-        }
-
-        if (recruitPanel != null && recruitPanel.activeInHierarchy)
-        {
-            recruitPanel.SetActive(false);
-            return;
-        }
-
-        if (partyFormationPanel != null &&
-            partyFormationPanel.gameObject.activeInHierarchy)
-        {
-            MultiplayerSession session = MultiplayerSession.Instance;
-            if (session != null && !session.Editable) session.LeaveRoom();
-            partyFormationPanel.Close();
-            return;
-        }
-
-        if (questNodeMapPanel != null &&
-            questNodeMapPanel.gameObject.activeInHierarchy)
-        {
-            return;
-        }
-
-        if (questPanel != null && questPanel.activeInHierarchy)
-            questPanel.SetActive(false);
+        EscapeWindow.TryCloseTop();
     }
 
     public void CloseManagedWindows()
     {
+        facilityOpenedFromTown = false;
+        facilityReturnToCharacters = false;
+        if (expeditionMapPanel != null) expeditionMapPanel.gameObject.SetActive(false);
+        if (settingsPanel?.dispatchPanel?.window != null) settingsPanel.dispatchPanel.window.SetActive(false);
+        if (settingsPanel != null) settingsPanel.gameObject.SetActive(false);
+        if (settingsPanel?.companyPanel != null) settingsPanel.companyPanel.gameObject.SetActive(false);
+        if (expeditionReportPanel?.window != null) expeditionReportPanel.window.SetActive(false);
+        if (settingsPanel?.shopPanel != null) settingsPanel.shopPanel.gameObject.SetActive(false);
+        if (wanderingShopPanel != null) wanderingShopPanel.gameObject.SetActive(false);
+        if (settingsPanel?.forgePanel?.window != null) settingsPanel.forgePanel.window.gameObject.SetActive(false);
+        if (settingsPanel?.forgePanel != null) settingsPanel.forgePanel.gameObject.SetActive(false);
+        if (settingsPanel?.alchemyPanel != null) settingsPanel.alchemyPanel.gameObject.SetActive(false);
         if (friendlyWagerWindow != null) friendlyWagerWindow.SetActive(false);
         TooltipManager.Instance?.HideTooltip();
         GetComponent<MultiplayerRoomPanel>()?.Close();
@@ -737,6 +705,11 @@ public class UIManager : MonoBehaviour
         callback?.Invoke();
     }
 
+    public void ShowQuestPauseMenu()
+    {
+        OpenQuestPauseMenu();
+    }
+
     private bool OpenQuestPauseMenu()
     {
         if (questAbandonDialog == null || questAbandonCancelButton == null ||
@@ -748,6 +721,14 @@ public class UIManager : MonoBehaviour
 
         if (questAbandonDialog.activeSelf)
             return true;
+
+        if (questAbandonDescription != null)
+        {
+            questAbandonDefaultDescription ??= questAbandonDescription.text;
+            questAbandonDescription.text = GreedDungeon.IsActive
+                ? $"탐욕던전을 포기하면 전원 생환합니다.\n이번 원정에서 획득한 장비마다 {GreedDungeon.LossChance(QuestManager.Instance.active.greed.floor)}% 확률로 소실됩니다.\n열쇠과 사용한 소모품은 반환되지 않습니다.\n\n포기하시겠습니까?"
+                : questAbandonDefaultDescription;
+        }
 
         questAbandonPreviousTimeScale = Time.timeScale;
         Time.timeScale = 0f;
@@ -991,7 +972,7 @@ public class UIManager : MonoBehaviour
 
     private void ReturnCameraWhenAllWindowsClosed()
     {
-        if (!townWindowSession || HasOpenManagedWindow())
+        if (!townWindowSession || EscapeWindow.HasOpenWindow || HasOpenManagedWindow())
             return;
 
         townWindowSession = false;
@@ -1013,32 +994,12 @@ public class UIManager : MonoBehaviour
         }
 
         if ((recruitPanel != null && recruitPanel.activeInHierarchy) ||
+            (expeditionMapPanel != null && expeditionMapPanel.gameObject.activeInHierarchy) ||
             (questPanel != null && questPanel.activeInHierarchy) ||
             (partyFormationPanel != null &&
              partyFormationPanel.gameObject.activeInHierarchy) ||
             (questNodeMapPanel != null &&
              questNodeMapPanel.gameObject.activeInHierarchy))
-        {
-            return true;
-        }
-
-        return inventoryUIController != null &&
-               (IsOpen(inventoryUIController.companyStorageWindow) ||
-                IsOpen(inventoryUIController.expeditionInventoryWindow) ||
-                IsOpen(inventoryUIController.equipmentWindow) ||
-                IsOpen(inventoryUIController.skillWindow));
-    }
-
-    private bool HasOpenExpeditionDetailWindow()
-    {
-        if (inventoryItemActionMenu != null &&
-            inventoryItemActionMenu.gameObject.activeInHierarchy)
-        {
-            return true;
-        }
-
-        if (partyManagementPanel != null &&
-            partyManagementPanel.gameObject.activeInHierarchy)
         {
             return true;
         }
@@ -1082,6 +1043,46 @@ public class UIManager : MonoBehaviour
         // 데미지 텍스트 설정 (-n 형식, 빨간색)
         damageText.text = $"-{damageAmount}";
         damageText.color = Color.red;
+
+        activeDamageTexts.RemoveAll(text => text == null);
+        damageText.ForceMeshUpdate();
+        Vector3 textOffset = damageText.transform.TransformPoint(damageText.textBounds.center) - screenPosition;
+        screenPosition += textOffset;
+        Vector2 size = damageText.textBounds.size;
+        size = Vector2.Scale(size, new Vector2(
+            Mathf.Abs(damageText.transform.lossyScale.x),
+            Mathf.Abs(damageText.transform.lossyScale.y))) * 1.2f;
+        float gap = 8f * Mathf.Abs(damageText.transform.lossyScale.x);
+        float left = size.x * 0.5f + gap;
+        float right = Mathf.Max(left, Screen.width - left);
+        screenPosition.x = Mathf.Clamp(screenPosition.x, left, right);
+        float initialX = screenPosition.x;
+        for (int i = 0; i < activeDamageTexts.Count; i++)
+        {
+            TextMeshProUGUI other = activeDamageTexts[i];
+            other.ForceMeshUpdate();
+            Vector2 otherSize = other.textBounds.size;
+            otherSize = Vector2.Scale(otherSize, new Vector2(
+                Mathf.Abs(other.transform.lossyScale.x),
+                Mathf.Abs(other.transform.lossyScale.y)));
+            otherSize *= 1.2f;
+            Vector3 otherPosition = other.transform.TransformPoint(other.textBounds.center);
+            float separationX = (size.x + otherSize.x) * 0.5f + gap;
+            float separationY = (size.y + otherSize.y) * 0.5f + gap;
+            if (Mathf.Abs(screenPosition.x - otherPosition.x) >= separationX ||
+                Mathf.Abs(screenPosition.y - otherPosition.y) >= separationY)
+                continue;
+
+            screenPosition.x = otherPosition.x + separationX + 1f;
+            if (screenPosition.x > right)
+            {
+                screenPosition.x = initialX;
+                screenPosition.y = otherPosition.y + separationY + 1f;
+            }
+            i = -1;
+        }
+        damageTextInstance.transform.position = screenPosition - textOffset;
+        activeDamageTexts.Add(damageText);
 
         // 텍스트를 일정 시간 동안 표시 후 사라지게 하는 코루틴 호출
         StartCoroutine(PopDamage(damageTextInstance));
@@ -1183,6 +1184,7 @@ public class UIManager : MonoBehaviour
         }
 
         // 텍스트 오브젝트 삭제
+        activeDamageTexts.Remove(damageText);
         Destroy(damageTextInstance);
     }
 
@@ -1215,7 +1217,10 @@ public class UIManager : MonoBehaviour
 
             SkillDefinitionSO linkedSkill = skillButton.skill;
 
-            int staminaCost = linkedSkill.staminaCost;
+            CharacterManager protectedTarget = characterManager == TurnManager.Instance?.defenseCharacter
+                ? TurnManager.Instance.defenseTarget : characterManager;
+            int staminaCost = FormationUtility.GetCounterStaminaCost(linkedSkill, characterManager, protectedTarget);
+            ApplySkillCostUI(button, linkedSkill);
             int mentalCost = linkedSkill.mentalCost;
 
             if (IsSkillConcealEnabled && !linkedSkill.isCounterSkill)
@@ -1228,6 +1233,23 @@ public class UIManager : MonoBehaviour
                 characterManager.character.CurrentStamina >= staminaCost &&
                 characterManager.character.CurrentMentality >= mentalCost;
 
+            if (linkedSkill.isCounterSkill)
+            {
+                canUseSkill = false;
+                var counterQueue = characterManager.combatHandler.GetCounterSkillQueue();
+                for (int index = 0; index < counterQueue.Count; index++)
+                {
+                    var entry = counterQueue[index];
+                    if (entry == null) continue;
+                    int refundableStamina = entry.resourcesConsumed ? (entry.paidStaminaCost >= 0 ? entry.paidStaminaCost : entry.skill?.staminaCost ?? 0) : 0;
+                    int refundableMentality = entry.resourcesConsumed ? (entry.paidMentalCost >= 0 ? entry.paidMentalCost : entry.skill?.mentalCost ?? 0) : 0;
+                    int approachDifference = characterManager.combatHandler.GetProtectionReservation(linkedSkill, entry.protectedTarget ?? protectedTarget, index)
+                        - characterManager.combatHandler.reservedProtectionStamina;
+                    if (characterManager.character.CurrentStamina + refundableStamina >= linkedSkill.staminaCost + approachDifference &&
+                        characterManager.character.CurrentMentality + refundableMentality >= mentalCost)
+                    { canUseSkill = true; break; }
+                }
+            }
             bool inactive = !characterManager.isPlayerTurn || !canUseSkill;
 
             if (characterManager == TurnManager.Instance.defenseCharacter)
@@ -1237,7 +1259,11 @@ public class UIManager : MonoBehaviour
                     linkedSkill.counterActionType == CounterActionType.Evade &&
                     TurnManager.Instance.defenseTarget != characterManager;
 
-                inactive = !canUseSkill || evadeCannotProtectOther;
+                bool selfPreservationBlocksProtection = linkedSkill.isCounterSkill &&
+                    TurnManager.Instance.defenseTarget != null &&
+                    TurnManager.Instance.defenseTarget != characterManager &&
+                    characterManager.character.IsSelfPreservationActive;
+                inactive = !canUseSkill || evadeCannotProtectOther || selfPreservationBlocksProtection;
             }
 
             if (MultiplayerSession.Instance != null && !MultiplayerSession.Instance.CanControlBattleCharacter(characterManager))
@@ -1559,9 +1585,13 @@ public class UIManager : MonoBehaviour
         if (images != null && images.Length > 1)
             costFrameImage = images[1];
 
+        CharacterManager protector = displayedCharacter;
+        CharacterManager target = protector == TurnManager.Instance?.defenseCharacter
+            ? TurnManager.Instance.defenseTarget : protector;
+        int staminaCost = FormationUtility.GetCounterStaminaCost(skill, protector, target);
         if (skill.type == SkillType.Physical)
         {
-            costText.text = $"{skill.staminaCost}";
+            costText.text = $"{staminaCost}";
             costText.color = new Color(1f, 0.5f, 0f);
 
             if (costFrameImage != null)
@@ -1569,7 +1599,7 @@ public class UIManager : MonoBehaviour
         }
         else if (skill.type == SkillType.Magical)
         {
-            costText.text = $"{skill.mentalCost}";
+            costText.text = staminaCost > 0 ? $"{skill.mentalCost} / {staminaCost}" : $"{skill.mentalCost}";
             costText.color = new Color(0f, 0.5f, 1f);
 
             if (costFrameImage != null)

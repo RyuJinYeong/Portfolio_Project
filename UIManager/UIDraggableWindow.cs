@@ -38,6 +38,7 @@ public class UIDraggableWindow : MonoBehaviour, IBeginDragHandler, IDragHandler,
         pointerOffset = (Vector2)windowRect.localPosition - parentPoint;
         isDragging = true;
         transform.SetAsLastSibling();
+        GetComponent<EscapeWindow>()?.Focus();
     }
 
     public void OnDrag(PointerEventData eventData)

@@ -24,6 +24,11 @@ public class TraitGenerationData
 
     [Min(0)]
     public int traitGradeBonus;
+
+    public bool usePointAdjustedRolls;
+
+    [Range(0, 100)]
+    public int personalAdditionalTraitChance = 60;
 }
 
 public static class TraitGenerationUtility
@@ -58,6 +63,69 @@ public static class TraitGenerationUtility
         if (character == null || data == null || random == null)
             return;
 
+        if (data.usePointAdjustedRolls)
+        {
+            int guaranteedCount = Math.Max(Math.Max(1, data.fixedTraitCount),
+                Math.Max(0, minimumTotalTraitCount - character.Traits.Count));
+            AddFromPool(character, data.fixedTraitPool, guaranteedCount,
+                data.traitGradeBonus, random);
+
+            if (character.Traits.Count < minimumTotalTraitCount)
+                AddFromDefinitions(character, GameDataRegistry.Instance.GetAllTraits()
+                    .FindAll(trait => trait != null && !trait.excludeFromRandomPool),
+                    minimumTotalTraitCount - character.Traits.Count, data.traitGradeBonus, random);
+
+            List<TraitDefinitionSO> personalPool = new List<TraitDefinitionSO>();
+            if (data.fixedTraitPool != null)
+                foreach (int id in data.fixedTraitPool)
+                {
+                    TraitDefinitionSO trait = GameDataRegistry.Instance.GetTrait(id);
+                    if (trait != null && !personalPool.Contains(trait))
+                        personalPool.Add(trait);
+                }
+
+            double personalPoints = 0;
+            foreach (TraitRuntimeData runtime in character.Traits)
+            {
+                if (runtime == null) continue;
+                TraitDefinitionSO trait = GameDataRegistry.Instance.GetTrait(runtime.traitId);
+                if (trait != null)
+                    personalPoints += TraitGradeUtility.GetSignedValue(runtime.point, trait.polarity);
+            }
+
+            for (int phase = 0; phase < 2; phase++)
+            {
+                List<TraitDefinitionSO> candidates = GetUnownedTraits(character,
+                    phase == 0 ? personalPool : GameDataRegistry.Instance.GetAllTraits()
+                        .FindAll(trait => trait != null && !trait.excludeFromRandomPool));
+                double points = phase == 0 ? personalPoints : 0;
+                double baseChance = Mathf.Clamp(phase == 0
+                    ? data.personalAdditionalTraitChance : data.additionalTraitChance, 0, 100) / 100.0;
+
+                while (candidates.Count > 0 && baseChance > 0)
+                {
+                    double multiplier = Math.Max(0.5, Math.Min(1.5, 1 - points * 0.01));
+                    double adjustedChance = Math.Min(0.9, baseChance * multiplier);
+                    if (random.NextDouble() >= adjustedChance)
+                        break;
+
+                    TraitDefinitionSO trait = TakeWeightedRandomTrait(candidates, random);
+                    if (phase == 0)
+                        AddTrait(character, trait, data.traitGradeBonus);
+                    else
+                        TraitGradeUtility.AddTrait(character.Traits, trait,
+                            RollAdditionalTraitGrade(random, data.traitGradeBonus));
+
+                    TraitRuntimeData acquired = character.Traits.Find(runtime =>
+                        runtime != null && runtime.traitId == trait.id);
+                    if (acquired != null)
+                        points += TraitGradeUtility.GetSignedValue(acquired.point, trait.polarity);
+                    baseChance *= 0.5;
+                }
+            }
+            return;
+        }
+
         int fixedCount = Math.Max(
             data.fixedTraitCount,
             Math.Max(0, minimumTotalTraitCount - character.Traits.Count));
@@ -73,7 +141,8 @@ public static class TraitGenerationUtility
         {
             AddFromDefinitions(
                 character,
-                GameDataRegistry.Instance.GetAllTraits(),
+                GameDataRegistry.Instance.GetAllTraits()
+                    .FindAll(trait => trait != null && !trait.excludeFromRandomPool),
                 minimumTotalTraitCount - character.Traits.Count,
                 data.traitGradeBonus,
                 random);
@@ -93,7 +162,8 @@ public static class TraitGenerationUtility
 
             if (!AddOneRandomTraitFromDefinitions(
                     character,
-                    GameDataRegistry.Instance.GetAllTraits(),
+                    GameDataRegistry.Instance.GetAllTraits()
+                        .FindAll(trait => trait != null && !trait.excludeFromRandomPool),
                     data.traitGradeBonus,
                     random))
             {
@@ -236,6 +306,14 @@ public static class TraitGenerationUtility
         foreach (TraitDefinitionSO trait in definitions)
         {
             if (trait == null || character.HasCharacterTrait(trait.id) || result.Contains(trait))
+                continue;
+            if (character.Type != CharacterType.Character &&
+                (trait.specialFlags?.Contains(TraitSpecialFlag.Blacksmith) == true ||
+                 trait.specialFlags?.Contains(TraitSpecialFlag.Alchemist) == true ||
+                 trait.specialFlags?.Contains(TraitSpecialFlag.Logger) == true ||
+                 trait.specialFlags?.Contains(TraitSpecialFlag.Miner) == true ||
+                 trait.specialFlags?.Contains(TraitSpecialFlag.Herbalist) == true ||
+                 trait.specialFlags?.Contains(TraitSpecialFlag.Hunter) == true))
                 continue;
 
             result.Add(trait);

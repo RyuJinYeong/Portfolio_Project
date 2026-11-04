@@ -7,7 +7,8 @@ public static class StatusEffectCalculator
         CharacterData caster,
         CharacterData target,
         SkillDefinitionSO skill,
-        StatusEffectApplyData effect)
+        StatusEffectApplyData effect,
+        float poisonStackOverride = -1f)
     {
         if (caster == null ||
             target == null ||
@@ -49,10 +50,16 @@ public static class StatusEffectCalculator
             attackerPower -
             statusResistance;
 
-        return Mathf.Clamp(
-            Mathf.RoundToInt(finalChance),
-            0,
-            100);
+        int baseChance = Mathf.Clamp(Mathf.RoundToInt(finalChance), 0, 100);
+        if (effect.statusEffectId == StatusEffectProcessor.PoisonStatusId && baseChance > 0)
+        {
+            float stacks = poisonStackOverride >= 0 ? poisonStackOverride : StatusEffectProcessor.GetPoisonStack(target);
+            float poisonChance = baseChance * 12f / (12f + stacks);
+            if (target.HasTraitFlag(TraitSpecialFlag.PoisonResistance))
+                poisonChance *= 0.5f;
+            return Mathf.Max(1, Mathf.RoundToInt(poisonChance));
+        }
+        return baseChance;
     }
 
     public static bool RollStatusApply(

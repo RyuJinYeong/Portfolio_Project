@@ -5,6 +5,24 @@ public static class ProgressionRules
 {
     public const int OverpoweredLevelDifference = 10;
 
+    public static float CalculateMissionBelonging(CharacterData character, bool completed,
+        bool dispatch, int casualties = 0, int? moraleAtCompletion = null)
+    {
+        if (character == null || !completed || character.Belonging >= 100) return 0f;
+        return 3f * (dispatch ? 0.5f : 1f);
+    }
+
+    public static void GrantMissionBelonging(CharacterData character, bool completed, bool dispatch,
+        int casualties = 0, int? moraleAtCompletion = null, string missionId = null)
+    {
+        if (character == null || !completed || (!string.IsNullOrEmpty(missionId) && character.LastBelongingMissionId == missionId)) return;
+        float total = character.BelongingRemainder + CalculateMissionBelonging(character, completed, dispatch, casualties, moraleAtCompletion);
+        int gain = Mathf.FloorToInt(total);
+        character.Belonging = Mathf.Clamp(character.Belonging + gain, 0, 100);
+        character.BelongingRemainder = character.Belonging >= 100 ? 0 : total - gain;
+        if (!string.IsNullOrEmpty(missionId)) character.LastBelongingMissionId = missionId;
+    }
+
     public static int GetRequiredExperience(int currentLevel)
     {
         return 15 * (Mathf.Max(1, currentLevel) + 5);
@@ -56,7 +74,7 @@ public static class ProgressionRules
 
     public static int SettleVictoryExperience(List<CharacterManager> combatants)
     {
-        if (combatants == null)
+        if (combatants == null || GreedDungeon.IsActive)
             return 0;
 
         List<CharacterManager> participants = combatants.FindAll(manager =>
@@ -99,6 +117,19 @@ public static class ProgressionRules
         return totalGrantedExperience;
     }
 
+    public static int ApplyWealthGoldBonus(int gold, IEnumerable<CharacterData> participants)
+    {
+        if (gold <= 0 || participants == null)
+            return gold;
+
+        decimal bonusRate = 0;
+        foreach (CharacterData character in participants)
+            if (character?.FinalSpecialStats != null)
+                bonusRate += character.FinalSpecialStats.GoldAcquisitionRateBonus / 100m;
+
+        return (int)System.Math.Min(int.MaxValue, gold * System.Math.Max(0m, 1m + bonusRate));
+    }
+
     public static int SettleVictoryGold(List<CharacterManager> combatants)
     {
         PlayerData playerData = PlayerManager.Instance != null
@@ -133,8 +164,17 @@ public static class ProgressionRules
             totalGold += baseGold * GetMonsterRankMultiplier(monster.Type);
         }
 
+        if (quest != null && MultiplayerSession.Instance?.InExpedition != true)
+            totalGold = ApplyWealthGoldBonus(totalGold, combatants
+                .FindAll(manager => manager != null && manager.character != null && manager.character.IsMine)
+                .ConvertAll(manager => manager.character));
+
         if (totalGold > 0)
-            playerData.gold += totalGold;
+        {
+            playerData.expeditionGold += totalGold;
+            if (playerData.expeditionReport != null && !playerData.expeditionReport.finished)
+                playerData.expeditionReport.battleGold += totalGold;
+        }
 
         return totalGold;
     }
@@ -148,7 +188,7 @@ public static class ProgressionRules
             ? PlayerManager.Instance.GetCurrentPlayerData()
             : null;
 
-        if (combatants == null || activeQuest?.def == null || playerData == null)
+        if (combatants == null || activeQuest?.def == null || playerData == null || activeQuest.greed != null)
             return 0;
 
         List<InventorySlotData> storage = SharedInventoryUtility.GetStorage(
@@ -189,6 +229,12 @@ public static class ProgressionRules
         if (combatants == null || activeQuest?.def == null)
             return loot;
 
+        float itemDropBonus = 0f;
+        foreach (CharacterManager member in combatants)
+            if (member?.character?.IsMine == true && member.character.FinalSpecialStats != null)
+                itemDropBonus += member.character.FinalSpecialStats.ItemDropRateBonus;
+        float itemDropMultiplier = Mathf.Max(0f, 1f + itemDropBonus / 100f);
+
         foreach (CharacterManager manager in combatants)
         {
             CharacterData monster = manager != null ? manager.character : null;
@@ -203,17 +249,20 @@ public static class ProgressionRules
                 ? role.equippedItemDropChance
                 : 0;
 
+            equipmentDropChance = Mathf.Min(100, equipmentDropChance + (activeQuest.greed?.monsterDropBonus ?? 0));
             foreach (GeneratedEquipmentData equipment in
                      EquipmentDropUtility.RollDroppedEquipments(
                          monster,
-                         equipmentDropChance))
+                         Mathf.Clamp(equipmentDropChance * itemDropMultiplier, 0f, 100f)))
             {
                 if (equipment == null || equipment.definitionUid <= 0 ||
                     string.IsNullOrEmpty(equipment.instanceId))
                 {
                     continue;
                 }
+                if (activeQuest.greed != null && equipment.tier != activeQuest.def.tier) continue;
 
+                GreedDungeon.Track(activeQuest, equipment);
                 loot.Add(new InventorySlotData
                 {
                     itemUid = equipment.definitionUid,
@@ -222,6 +271,62 @@ public static class ProgressionRules
                 });
             }
 
+            if (activeQuest.greed != null) continue;
+            if (role?.materialDrops != null && !role.suppressExperience && monster.GrantsExperience)
+            {
+                int tier = Mathf.Clamp((Mathf.Max(1, monster.Level) - 1) / 10 + 1, 1, 5);
+                foreach (MonsterRoleSO.MaterialDrop drop in role.materialDrops)
+                {
+                    if (drop == null || drop.category == MaterialCategory.None || drop.chance <= 0)
+                        continue;
+
+                    MaterialDefinitionSO material = GameDataRegistry.Instance.items.Find(item =>
+                        item is MaterialDefinitionSO definition && definition.tier == tier &&
+                        definition.materialCategory == drop.category) as MaterialDefinitionSO;
+                    if (material == null)
+                        continue;
+                    float materialDropChance = Mathf.Clamp(
+                        Mathf.Clamp(drop.chance, 0, 100) * itemDropMultiplier, 0f, 100f);
+                    if (materialDropChance <= 0f ||
+                        (materialDropChance < 100f && Random.Range(0f, 100f) >= materialDropChance))
+                        continue;
+
+                    int minimum = Mathf.Max(1, drop.minCount);
+                    int count = Random.Range(minimum, Mathf.Max(minimum, drop.maxCount) + 1);
+                    for (int i = 0; i < count; i++)
+                    {
+                        int totalWeight = 0;
+                        if (drop.rarityWeights != null)
+                            foreach (EquipmentRarityWeightData weight in drop.rarityWeights)
+                                if (weight != null && weight.rarity >= EquipmentRarity.Common &&
+                                    weight.rarity <= EquipmentRarity.Legendary)
+                                    totalWeight += Mathf.Max(0, weight.weight);
+
+                        EquipmentRarity rarity = EquipmentRarity.Common;
+                        if (totalWeight > 0)
+                        {
+                            int roll = Random.Range(0, totalWeight);
+                            foreach (EquipmentRarityWeightData weight in drop.rarityWeights)
+                            {
+                                if (weight == null || weight.weight <= 0 || weight.rarity < EquipmentRarity.Common ||
+                                    weight.rarity > EquipmentRarity.Legendary) continue;
+                                roll -= weight.weight;
+                                if (roll >= 0) continue;
+                                rarity = weight.rarity;
+                                break;
+                            }
+                        }
+
+                        loot.Add(new InventorySlotData
+                        {
+                            itemUid = material.uid,
+                            count = 1,
+                            material = MaterialInstanceData.Create(material, monster.Traits,
+                                externalReward: true, rarity: rarity)
+                        });
+                    }
+                }
+            }
             if (monster.Type != CharacterType.Elite &&
                 monster.Type != CharacterType.Boss)
             {
@@ -236,6 +341,7 @@ public static class ProgressionRules
                 loot.Add(essence);
         }
 
+        GreedDungeon.AddEliteReward(activeQuest, loot);
         return loot;
     }
 

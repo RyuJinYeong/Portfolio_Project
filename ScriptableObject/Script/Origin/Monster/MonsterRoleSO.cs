@@ -15,6 +15,13 @@ public class MonsterRoleSO : ScriptableObject
 
     public CharacterType characterType = CharacterType.Normal;
     public Personality personality = Personality.Aggressive;
+    [Range(1, 5)] public int minGreedTier = 1;
+    [Range(1, 5)] public int maxGreedTier = 5;
+
+    [Header("Combat AI")]
+    [Range(1, 3)] public int maxQueuedSkills = 1;
+    [Range(0f, 1f)] public float concealPreference;
+    [Range(0f, 0.5f)] public float resourceReserveRatio = 0.2f;
 
     public CharacterStats roleStatBonus = new CharacterStats();
     public CharacterSpecialStats roleSpecialStatBonus = new CharacterSpecialStats();
@@ -56,5 +63,17 @@ public class MonsterRoleSO : ScriptableObject
     [Range(0, 100)]
     public int equippedItemDropChance;
 
+    public List<MaterialDrop> materialDrops = new();
+
     public int levelBonus;
+
+    [System.Serializable]
+    public class MaterialDrop
+    {
+        public MaterialCategory category;
+        [Range(0, 100)] public int chance;
+        [Min(1)] public int minCount = 1;
+        [Min(1)] public int maxCount = 1;
+        public List<EquipmentRarityWeightData> rarityWeights = new();
+    }
 }

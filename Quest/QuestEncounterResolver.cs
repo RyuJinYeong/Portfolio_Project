@@ -1,10 +1,12 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 
 public class QuestEncounterResolution
 {
     public string message;
     public bool startsBattle;
+    public bool retryChoice;
     public List<int> monsterRoleIds = new();
 }
 
@@ -26,9 +28,30 @@ public static class QuestEncounterResolver
 
     public static QuestEncounterResolution Resolve(
         QuestEncounterChoiceData choice,
-        CharacterManager selectedCharacter)
+        CharacterManager selectedCharacter,
+        MultiplayerSession.ExpeditionState shared = null)
     {
         QuestEncounterResolution resolution = new QuestEncounterResolution();
+        if (MultiplayerSession.Instance?.InExpedition == true && shared == null)
+        {
+            resolution.retryChoice = true;
+            resolution.message = "공동 원정 선택을 기다려 주세요.";
+            return resolution;
+        }
+        var rest = QuestManager.Instance?.GetCurrentRouteNode()?.type == QuestRouteNodeType.Rest
+            ? QuestManager.Instance.GetCurrentRouteNode() : null;
+        if (rest?.encounterResolved == true)
+        {
+            resolution.message = "이미 이용한 쉼터입니다. 다음 목적지로 이동하세요.";
+            return resolution;
+        }
+
+        if (!CanChoose(choice, out string unavailable, shared))
+        {
+            resolution.message = unavailable;
+            resolution.retryChoice = true;
+            return resolution;
+        }
 
         if (choice != null && choice.requiresCharacter &&
             !CanSelectCharacter(choice, selectedCharacter))
@@ -59,6 +82,27 @@ public static class QuestEncounterResolver
             outcome.targetScope,
             selectedCharacter,
             outcome.effectType == QuestEncounterEffectType.RandomPermanentStat);
+        if (rest != null && outcome.effectType == QuestEncounterEffectType.RecoverResources &&
+            QuestManager.Instance.active.partyCharacterIds.Any(id => !targets.Exists(m => m.character.ID == id)))
+        {
+            resolution.retryChoice = true;
+            resolution.message = "원정대 정보를 불러오지 못했습니다. 다시 시도하세요.";
+            return resolution;
+        }
+        var restBefore = rest != null ? targets.Select(m => (manager: m, hp: m.character.CurrentHp,
+            stamina: m.character.CurrentStamina, mentality: m.character.CurrentMentality,
+            morale: m.character.Morale, alive: m.character.IsAlive)).ToList() : null;
+        var player = PlayerManager.Instance.GetCurrentPlayerData();
+        int suppliesBefore = player.supplies;
+        if (rest != null && choice.supplyCostPerMember > 0)
+        {
+            if (shared != null)
+            {
+                string hostId = shared.players.Find(p => p.host).ownerId;
+                shared.supplies[hostId] -= (int)GetSupplyCost(choice, shared.party.Count);
+            }
+            else player.supplies -= (int)GetSupplyCost(choice, QuestManager.Instance.active.partyCharacterIds.Count);
+        }
         string characterName = selectedCharacter != null && selectedCharacter.character != null
             ? selectedCharacter.character.Name
             : string.Empty;
@@ -73,7 +117,7 @@ public static class QuestEncounterResolver
                 break;
 
             case QuestEncounterEffectType.RecoverResources:
-                RecoverResources(targets);
+                RecoverResources(targets, Mathf.Clamp(outcome.recoveryPercent, 0, 100));
                 break;
 
             case QuestEncounterEffectType.TemporaryStatModifier:
@@ -95,6 +139,12 @@ public static class QuestEncounterResolver
             case QuestEncounterEffectType.RandomRegisteredItem:
                 itemName = AddRandomRegisteredItem(outcome);
                 break;
+
+            case QuestEncounterEffectType.RandomCraftingMaterial:
+            case QuestEncounterEffectType.RandomEquipmentRecipe:
+                itemName = AddCraftingSupplies(outcome, outcome.effectType == QuestEncounterEffectType.RandomEquipmentRecipe,
+                    Mathf.Max(1, outcome.itemCount));
+                break;
         }
 
         string resultMessage = FormatResult(
@@ -103,7 +153,30 @@ public static class QuestEncounterResolver
             statName,
             amount,
             itemName);
-        string learnedSkillName = TryLearnRandomSkill(choice, selectedCharacter);
+        bool itemReward = outcome.effectType == QuestEncounterEffectType.RandomEquipment ||
+            outcome.effectType == QuestEncounterEffectType.RandomRegisteredItem ||
+            outcome.effectType == QuestEncounterEffectType.RandomCraftingMaterial ||
+            outcome.effectType == QuestEncounterEffectType.RandomEquipmentRecipe;
+        if (outcome.applyTemporaryModifierWithReward && outcome.effectType != QuestEncounterEffectType.TemporaryStatModifier &&
+            (!itemReward || !string.IsNullOrEmpty(itemName)))
+            ApplyTemporaryEffect(outcome, targets);
+        if (itemReward && string.IsNullOrEmpty(itemName))
+        {
+            resolution.message = "보상을 받을 공간 또는 해당 보상 데이터가 없습니다. 다른 선택을 할 수 있습니다.";
+            resolution.retryChoice = true;
+            return resolution;
+        }
+        if ((outcome.effectType == QuestEncounterEffectType.RandomEquipment ||
+                  outcome.effectType == QuestEncounterEffectType.RandomRegisteredItem) &&
+                 !string.IsNullOrEmpty(itemName) && outcome.bonusMaterialChancePercent > 0f &&
+                 Random.Range(0f, 100f) < outcome.bonusMaterialChancePercent)
+        {
+            string bonus = AddCraftingSupplies(outcome, false, 1);
+            resultMessage += string.IsNullOrEmpty(bonus)
+                ? "\n추가 재료는 원정 창고 공간 또는 보급품 부족으로 챙기지 못했습니다."
+                : $"\n추가 보급품: {bonus}";
+        }
+        string learnedSkillName = checkSucceeded ? TryLearnRandomSkill(choice, selectedCharacter) : string.Empty;
 
         if (!string.IsNullOrEmpty(learnedSkillName))
             resultMessage += $"\n\n책 속의 지식이 이어지며 {learnedSkillName} 스킬을 습득했습니다.";
@@ -112,8 +185,74 @@ public static class QuestEncounterResolver
             ? $"[{GetCheckStatName(choice.abilityCheck.stat)} 판정 {(checkSucceeded ? "성공" : "실패")}]\n{resultMessage}"
             : resultMessage;
 
-        PlayerManager.Instance?.SavePlayerDataToPlayFab();
+        if (rest != null)
+        {
+            rest.encounterResolved = true;
+            if (shared == null && PlayerManager.Instance.SaveGreedProgress() != true)
+            {
+                rest.encounterResolved = false;
+                player.supplies = suppliesBefore;
+                foreach (var before in restBefore)
+                {
+                    var character = before.manager.character;
+                    character.CurrentHp = before.hp;
+                    character.CurrentStamina = before.stamina;
+                    character.CurrentMentality = before.mentality;
+                    character.Morale = before.morale;
+                    character.IsAlive = before.alive;
+                    before.manager.battlePresentationHandler?.SetDeadState(!before.alive);
+                    if (before.manager.characterUIHandler != null) before.manager.UpdateCharacterUI();
+                }
+                resolution.message = "휴식 결과 저장에 실패했습니다. 다시 시도하세요.";
+                resolution.retryChoice = true;
+            }
+            else if (shared == null && player.supplies != suppliesBefore)
+                SharedInventoryUtility.NotifyInventoryChanged();
+        }
+        else PlayerManager.Instance?.SavePlayerDataToPlayFab();
         return resolution;
+    }
+
+    internal static bool CanChoose(QuestEncounterChoiceData choice, out string message,
+        MultiplayerSession.ExpeditionState shared = null)
+    {
+        message = string.Empty;
+        if (choice == null) { message = "선택지 정보를 불러올 수 없습니다."; return false; }
+        if (choice.supplyCostPerMember <= 0) return true;
+        if (QuestManager.Instance?.GetCurrentRouteNode()?.type != QuestRouteNodeType.Rest)
+        { message = "야영은 쉼터에서만 가능합니다."; return false; }
+        if (shared != null)
+        {
+            var host = shared.players?.Find(p => p.host);
+            if (host == null || string.IsNullOrEmpty(host.ownerId) || shared.party.Count == 0 ||
+                !shared.supplies.TryGetValue(host.ownerId, out int remaining))
+            { message = "호스트 보급품 정보를 불러올 수 없습니다."; return false; }
+            long required = GetSupplyCost(choice, shared.party.Count);
+            message = $"호스트 {host.name}: 전체 {shared.party.Count}명 보급품 {required} 필요 / 잔여 {remaining}" +
+                (remaining >= required ? "" : " (부족)");
+            return remaining >= required;
+        }
+        var player = PlayerManager.Instance?.GetCurrentPlayerData();
+        int count = QuestManager.Instance?.active?.partyCharacterIds?.Count ?? 0;
+        long cost = GetSupplyCost(choice, count);
+        message = $"보급품 {cost} 필요 / 잔여 {player?.supplies ?? 0}";
+        if (player == null || count == 0) { message = "원정대 정보를 불러올 수 없습니다."; return false; }
+        if (player.supplies < cost) { message += " (부족)"; return false; }
+        return true;
+    }
+
+    private static long GetSupplyCost(QuestEncounterChoiceData choice, int memberCount)
+    {
+        var quest = QuestManager.Instance?.active?.def;
+        int tierPercent = 100 + 5 * (Mathf.Clamp(quest?.tier ?? 1, 1, 5) - 1);
+        int difficultyPercent = quest?.isGreedDungeon == true ? 100 : quest?.difficulty switch
+        {
+            QuestDifficulty.Normal => 110,
+            QuestDifficulty.Hard => 120,
+            _ => 100
+        };
+        long amount = (long)Mathf.Max(0, choice.supplyCostPerMember) * Mathf.Max(0, memberCount);
+        return (amount * tierPercent * difficultyPercent + 9999) / 10000;
     }
 
     private static string TryLearnRandomSkill(
@@ -424,9 +563,8 @@ public static class QuestEncounterResolver
         }
     }
 
-    private static void RecoverResources(List<CharacterManager> targets)
+    private static void RecoverResources(List<CharacterManager> targets, int recoveryPercent)
     {
-        const float recoveryRate = 0.2f;
         bool isRest = QuestManager.Instance?.GetCurrentRouteNode()?.type == QuestRouteNodeType.Rest;
         int partyHpBonus = 0;
         int partyMoraleBonus = 0;
@@ -464,12 +602,14 @@ public static class QuestEncounterResolver
         {
             CharacterData character = manager.character;
             bool wasDead = !character.IsAlive || character.CurrentHp <= 0;
-            float hpRate = isRest ? Mathf.Clamp01(recoveryRate +
-                (partyHpBonus + character.FinalSpecialStats.PersonalRestHpRecoveryBonus) / 100f) : recoveryRate;
-            int hpRecovery = Mathf.CeilToInt(character.FinalStats.MaxHp * hpRate);
+            int hpPercent = isRest ? Mathf.Clamp(recoveryPercent +
+                partyHpBonus + character.FinalSpecialStats.PersonalRestHpRecoveryBonus, 0, 100) : recoveryPercent;
+            int hpRecovery = (int)(((long)character.FinalStats.MaxHp * hpPercent + 99) / 100);
+            if (GreedDungeon.IsActive && wasDead) continue;
+            hpRecovery = hpRecovery * StatusEffectProcessor.ExpeditionRecoveryPercent(character, false, true) / 100;
             if (wasDead) hpRecovery = Mathf.Max(1, hpRecovery);
-            int staminaRecovery = Mathf.CeilToInt(character.FinalStats.MaxStamina * recoveryRate);
-            int mentalityRecovery = Mathf.CeilToInt(character.FinalStats.MaxMentality * recoveryRate);
+            int staminaRecovery = (int)(((long)character.FinalStats.MaxStamina * recoveryPercent + 99) / 100);
+            int mentalityRecovery = (int)(((long)character.FinalStats.MaxMentality * recoveryPercent + 99) / 100);
 
             character.CurrentHp = wasDead
                 ? hpRecovery
@@ -483,9 +623,9 @@ public static class QuestEncounterResolver
 
             if (isRest)
             {
-                float moraleRate = Mathf.Clamp01(recoveryRate +
-                    (partyMoraleBonus + character.FinalSpecialStats.PersonalRestMoraleRecoveryBonus) / 100f);
-                character.Morale = Mathf.Clamp(character.Morale + Mathf.CeilToInt(100f * moraleRate), 0, 100);
+                int moraleRecovery = Mathf.Clamp(recoveryPercent +
+                    partyMoraleBonus + character.FinalSpecialStats.PersonalRestMoraleRecoveryBonus, 0, 100);
+                character.Morale = Mathf.Clamp(character.Morale + moraleRecovery, 0, 100);
             }
 
             if (wasDead)
@@ -497,7 +637,7 @@ public static class QuestEncounterResolver
             if (manager.characterUIHandler != null)
                 manager.UpdateCharacterUI();
 
-            PlayerManager.Instance?.SaveCharacter(character);
+            if (!isRest && !GreedDungeon.IsActive) PlayerManager.Instance?.SaveCharacter(character);
         }
     }
 
@@ -535,10 +675,10 @@ public static class QuestEncounterResolver
         if (GameDataRegistry.Instance == null || PlayerManager.Instance == null)
             return string.Empty;
 
-        List<EquipmentDefinitionSO> candidates =
-            GameDataRegistry.Instance.GetEquipmentsByTier(Mathf.Max(1, outcome.equipmentTier));
+        int tier = Mathf.Max(1, QuestManager.Instance?.active?.def?.tier ?? outcome.equipmentTier);
+        List<EquipmentDefinitionSO> candidates = GameDataRegistry.Instance.GetEquipmentsByTier(tier);
 
-        candidates.RemoveAll(equipment => equipment == null || !equipment.canDrop);
+        candidates.RemoveAll(equipment => equipment == null || !equipment.canDrop || equipment.isUnique);
 
         if (candidates.Count == 0)
             return string.Empty;
@@ -608,6 +748,39 @@ public static class QuestEncounterResolver
             item.uid,
             Mathf.Max(1, outcome.itemCount))
             ? item.itemName
+            : string.Empty;
+    }
+
+    private static string AddCraftingSupplies(QuestEncounterOutcomeData outcome, bool recipe, int count)
+    {
+        var registry = GameDataRegistry.Instance;
+        var player = PlayerManager.Instance?.GetCurrentPlayerData();
+        if (registry == null || player == null) return string.Empty;
+        int tier = Mathf.Max(1, QuestManager.Instance?.active?.def?.tier ?? outcome.equipmentTier);
+        var candidates = registry.items.Where(item => recipe
+            ? item is ConsumableDefinitionSO book && book.consumableType == ConsumableType.LearnEquipmentRecipe &&
+                book.recipeEquipment != null && book.recipeEquipment.canCraft && !book.recipeEquipment.isUnique &&
+                book.recipeEquipment.tier <= tier && registry.GetItem(book.recipeEquipment.uid) == book.recipeEquipment
+            : item is MaterialDefinitionSO material && material.tier <= tier &&
+                (material.materialCategory & outcome.materialCategories) != 0).ToList();
+        if (candidates.Count == 0) return string.Empty;
+        int highestTier = candidates.Max(item => item is MaterialDefinitionSO material ? material.tier :
+            ((ConsumableDefinitionSO)item).recipeEquipment.tier);
+        candidates.RemoveAll(item => (item is MaterialDefinitionSO material ? material.tier :
+            ((ConsumableDefinitionSO)item).recipeEquipment.tier) != highestTier);
+        var definition = candidates[Random.Range(0, candidates.Count)];
+        var slot = new InventorySlotData { itemUid = definition.uid, count = recipe ? 1 : count };
+        string name = definition.itemName;
+        if (definition is MaterialDefinitionSO materialDefinition)
+        {
+            var materialRarity = Random.Range(0f, 100f) < outcome.materialUncommonChancePercent
+                ? EquipmentRarity.Uncommon : EquipmentRarity.Common;
+            slot.material = MaterialInstanceData.Create(materialDefinition, externalReward: true, rarity: materialRarity);
+            name = materialDefinition.GetDisplayName(slot);
+        }
+        return SharedInventoryUtility.AddInventorySlot(
+            SharedInventoryUtility.GetStorage(player, SharedInventoryType.ExpeditionStorage), slot)
+            ? $"{name} ×{slot.count}"
             : string.Empty;
     }
 

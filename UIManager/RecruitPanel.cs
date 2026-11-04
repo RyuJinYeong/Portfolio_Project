@@ -13,6 +13,7 @@ public class RecruitPanel : MonoBehaviour
     public TMP_Text currentGoldText;
     public Button hireButton;
     public Button refreshButton;
+    public TMP_Text capacityText;
 
     [Header("Hire Dialog")]
     public GameObject hireDialog;
@@ -27,7 +28,6 @@ public class RecruitPanel : MonoBehaviour
 
     private CharacterData selectedCharacter;
     private bool hireConfirmationPending;
-    private bool reservationPending;
 
     private void Awake()
     {
@@ -74,6 +74,7 @@ public class RecruitPanel : MonoBehaviour
 
     private void OnDisable()
     {
+        HideHireDialog();
         if (hireButton != null)
             hireButton.onClick.RemoveListener(OnHireButtonClicked);
 
@@ -116,8 +117,16 @@ public class RecruitPanel : MonoBehaviour
             PlayerManager.Instance.SavePlayerDataToPlayFab();
         }
 
+        var orderedCandidates = new System.Collections.Generic.List<CharacterData>(playerData.recruitmentCandidates);
+        CharacterData reserved = orderedCandidates.Find(candidate => candidate != null &&
+            candidate.ID == playerData.reservedRecruitmentCandidateId);
+        if (reserved != null)
+        {
+            orderedCandidates.Remove(reserved);
+            orderedCandidates.Insert(0, reserved);
+        }
         characterView.BuildCharacters(
-            playerData.recruitmentCandidates,
+            orderedCandidates,
             SelectCharacter);
 
         CaptureMissingPortraits(playerData);
@@ -149,18 +158,15 @@ public class RecruitPanel : MonoBehaviour
             ? PlayerManager.Instance.GetCurrentPlayerData()
             : null;
 
-        int contractFee = MercenaryGenerator.CalculateContractFee(character);
+        int contractFee = Mathf.CeilToInt(MercenaryGenerator.CalculateContractFee(character) *
+            (1f - (playerData?.RecruitmentDiscountPercent ?? 0) / 100f));
         int sortiePay = MercenaryGenerator.CalculateSortiePay(character);
-
+        SetText(capacityText, playerData == null ? "" :
+            $"보유 단원 {playerData.characterIds.Count} / {playerData.CharacterCapacity}명" +
+            (playerData.characterIds.Count >= playerData.CharacterCapacity ? " · 숙소 정원 가득 참" : ""));
         SetText(
             contractFeeText,
-            character != null
-                ? $"{contractFee:N0}" +
-                  (playerData != null &&
-                   character.ID == playerData.reservedRecruitmentCandidateId
-                      ? "  (예약 중)"
-                      : string.Empty)
-                : "-");
+            character != null ? $"{contractFee:N0}" : "-");
         SetText(
             sortiePayText,
             character != null ? $"{sortiePay:N0}" : "-");
@@ -168,7 +174,8 @@ public class RecruitPanel : MonoBehaviour
         if (hireButton != null)
         {
             hireButton.interactable = character != null &&
-                                      playerData != null;
+                                      playerData != null && PlayerManager.Instance.CanManageCompany &&
+                                      playerData.characterIds.Count < playerData.CharacterCapacity;
         }
     }
 
@@ -181,16 +188,25 @@ public class RecruitPanel : MonoBehaviour
         if (selectedCharacter == null || playerData == null)
             return;
 
-        int contractFee = MercenaryGenerator.CalculateContractFee(selectedCharacter);
+        if (playerData.characterIds.Count >= playerData.CharacterCapacity)
+        {
+            hireConfirmationPending = false;
+            SetText(insufficientGoldMessageText, $"숙소 정원 {playerData.CharacterCapacity}명이 가득 찼습니다.\n용병단 관리에서 숙소를 강화해 주세요.");
+            SetButtonText(insufficientGoldConfirmButton, "확인");
+            insufficientGoldDialog?.SetActive(true);
+            return;
+        }
+
+        int contractFee = Mathf.CeilToInt(MercenaryGenerator.CalculateContractFee(selectedCharacter) *
+            (1f - playerData.RecruitmentDiscountPercent / 100f));
         hireConfirmationPending = playerData.gold >= contractFee;
-        reservationPending = !hireConfirmationPending;
 
         if (!hireConfirmationPending)
         {
             SetText(
                 insufficientGoldMessageText,
-                "골드가 부족합니다.\n이 용병을 예약하시겠습니까?\n예약은 1명만 유지됩니다.");
-            SetButtonText(insufficientGoldConfirmButton, "예약");
+                $"골드 {contractFee - playerData.gold:N0} G가 부족합니다.");
+            SetButtonText(insufficientGoldConfirmButton, "확인");
 
             if (insufficientGoldDialog != null)
                 insufficientGoldDialog.SetActive(true);
@@ -255,7 +271,6 @@ public class RecruitPanel : MonoBehaviour
     private void HideHireDialog()
     {
         hireConfirmationPending = false;
-        reservationPending = false;
 
         if (hireDialog != null)
             hireDialog.SetActive(false);
@@ -266,21 +281,25 @@ public class RecruitPanel : MonoBehaviour
 
     private void OnInsufficientGoldConfirmed()
     {
-        if (reservationPending && selectedCharacter != null)
-        {
-            PlayerData playerData = PlayerManager.Instance != null
-                ? PlayerManager.Instance.GetCurrentPlayerData()
-                : null;
-
-            if (playerData != null)
-            {
-                playerData.reservedRecruitmentCandidateId = selectedCharacter.ID;
-                PlayerManager.Instance.SavePlayerDataToPlayFab();
-            }
-        }
-
         HideHireDialog();
         SelectCharacter(selectedCharacter);
+        characterView?.RefreshAll();
+    }
+
+    internal void ToggleReservation(CharacterData candidate)
+    {
+        PlayerManager manager = PlayerManager.Instance;
+        PlayerData player = manager != null ? manager.GetCurrentPlayerData() : null;
+        if (candidate == null || player == null || !manager.CanManageCompany) return;
+        bool reserved = player.reservedRecruitmentCandidateId == candidate.ID;
+        if (!reserved && !string.IsNullOrEmpty(player.reservedRecruitmentCandidateId)) return;
+        HideHireDialog();
+        if (!manager.TryReserveRecruitment(reserved ? null : candidate.ID, out string message))
+        {
+            SetText(insufficientGoldMessageText, message);
+            SetButtonText(insufficientGoldConfirmButton, "확인");
+            insufficientGoldDialog?.SetActive(true);
+        }
         characterView?.RefreshAll();
     }
 
@@ -296,7 +315,14 @@ public class RecruitPanel : MonoBehaviour
             return;
         }
 
-        int contractFee = MercenaryGenerator.CalculateContractFee(selectedCharacter);
+        if (playerData.characterIds.Count >= playerData.CharacterCapacity ||
+            !PlayerManager.Instance.CanManageCompany)
+        {
+            HideHireDialog();
+            return;
+        }
+        int contractFee = Mathf.CeilToInt(MercenaryGenerator.CalculateContractFee(selectedCharacter) *
+            (1f - playerData.RecruitmentDiscountPercent / 100f));
 
         if (playerData.gold < contractFee ||
             !playerData.recruitmentCandidates.Remove(selectedCharacter))
@@ -322,9 +348,7 @@ public class RecruitPanel : MonoBehaviour
 
         HideHireDialog();
         selectedCharacter = null;
-        characterView.BuildCharacters(
-            playerData.recruitmentCandidates,
-            SelectCharacter);
+        BuildCandidates();
     }
 
     public void Close()

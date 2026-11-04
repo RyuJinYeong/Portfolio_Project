@@ -10,17 +10,20 @@ public class QuestEncounterDialog : MonoBehaviour
     public TMP_Text bodyText;
     public RectTransform choiceContainer;
     public Button choiceButtonTemplate;
+    [SerializeField] private RectTransform sharedChoiceContainer;
 
     private readonly List<Button> spawnedButtons = new();
     private QuestEncounterDefinitionSO encounter;
     private bool insightSucceeded;
 
-    public Transform SharedChoiceContainer => choiceContainer;
+    public Transform SharedChoiceContainer => sharedChoiceContainer;
 
     private void Awake()
     {
         if (choiceButtonTemplate != null)
             choiceButtonTemplate.gameObject.SetActive(false);
+        if (sharedChoiceContainer != null)
+            sharedChoiceContainer.gameObject.SetActive(false);
     }
 
     private void OnDisable()
@@ -30,6 +33,8 @@ public class QuestEncounterDialog : MonoBehaviour
 
     public void OpenCurrentEncounter()
     {
+        if (sharedChoiceContainer != null)
+            sharedChoiceContainer.gameObject.SetActive(false);
         encounter = QuestManager.Instance != null
             ? QuestManager.Instance.GetOrAssignCurrentEncounter()
             : null;
@@ -64,6 +69,7 @@ public class QuestEncounterDialog : MonoBehaviour
         gameObject.SetActive(true);
         transform.SetAsLastSibling();
         ClearButtons();
+        sharedChoiceContainer.gameObject.SetActive(true);
         if (titleText != null)
             titleText.text = title;
         if (bodyText != null)
@@ -73,6 +79,20 @@ public class QuestEncounterDialog : MonoBehaviour
     private void ShowChoices()
     {
         ClearButtons();
+
+        if (QuestManager.Instance?.GetCurrentRouteNode() is { type: QuestRouteNodeType.Rest, encounterResolved: true })
+        {
+            if (bodyText != null) bodyText.text = "이미 이용한 쉼터입니다. 다음 목적지로 이동하세요.";
+            AddButton("계속", CompleteWithoutEffect);
+            return;
+        }
+
+        if (QuestManager.Instance?.GetCurrentRouteNode()?.encounterId == "wandering_merchant")
+        {
+            AddButton("물건을 살펴본다", () => UIManager.Instance?.wanderingShopPanel?.Open());
+            AddButton("길을 떠난다", CompleteWithoutEffect);
+            return;
+        }
 
         if (encounter == null || encounter.choices == null || encounter.choices.Count == 0)
         {
@@ -90,7 +110,7 @@ public class QuestEncounterDialog : MonoBehaviour
             int displayIndex = i + 1;
             string checkText = string.Empty;
 
-            if (insightSucceeded && choice.abilityCheck != null && choice.abilityCheck.enabled)
+            if (choice.abilityCheck != null && choice.abilityCheck.enabled)
             {
                 string statName = QuestEncounterResolver.GetCheckStatName(choice.abilityCheck.stat);
                 checkText = choice.requiresCharacter
@@ -98,9 +118,11 @@ public class QuestEncounterDialog : MonoBehaviour
                     : $" [{statName} {QuestEncounterResolver.GetSuccessChance(choice, null):0}%]";
             }
 
+            bool available = QuestEncounterResolver.CanChoose(choice, out string supplyText);
             AddButton(
-                $"{displayIndex}. {choice.text}{checkText}",
-                () => SelectChoice(choice));
+                $"{displayIndex}. {choice.text}{checkText}" +
+                (string.IsNullOrEmpty(supplyText) ? "" : $"\n{supplyText}"),
+                () => SelectChoice(choice), available);
         }
     }
 
@@ -182,6 +204,13 @@ public class QuestEncounterDialog : MonoBehaviour
 
     private void FinishResolution(QuestEncounterResolution resolution)
     {
+        var node = QuestManager.Instance?.GetCurrentRouteNode();
+        if (resolution?.retryChoice == true ||
+            (encounter != null && node?.type == QuestRouteNodeType.Rest && !node.encounterResolved))
+        {
+            ShowChoices();
+            return;
+        }
         ClearButtons();
         gameObject.SetActive(false);
 
@@ -193,6 +222,7 @@ public class QuestEncounterDialog : MonoBehaviour
             return;
         }
 
+        UIManager.Instance?.wanderingShopPanel?.Close();
         QuestManager.Instance?.ResolveCurrentEncounterNode();
         PlayerManager.Instance?.SavePlayerDataToPlayFab();
         UIManager.Instance?.OpenQuestNodeMap();
@@ -264,13 +294,14 @@ public class QuestEncounterDialog : MonoBehaviour
         return $"{description}\n\n<color=#D8B56A>간파 ({QuestManager.Instance.GetCurrentRouteNode().encounterInsightCharacterName}):</color> {encounter.insight.revealedText}";
     }
 
-    private void AddButton(string text, Action onClick)
+    private void AddButton(string text, Action onClick, bool interactable = true)
     {
         if (choiceButtonTemplate == null || choiceContainer == null)
             return;
 
         Button button = Instantiate(choiceButtonTemplate, choiceContainer);
         button.gameObject.SetActive(true);
+        button.interactable = interactable;
         button.onClick.RemoveAllListeners();
         button.onClick.AddListener(() => onClick?.Invoke());
 

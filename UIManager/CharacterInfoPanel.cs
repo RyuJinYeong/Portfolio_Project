@@ -17,6 +17,7 @@ public class CharacterInfoPanel : MonoBehaviour
     public Button btnEquipment;
     public Button btnInventory;
     public Button btnSkills;
+    public Button reserveButton;
 
     CharacterManager characterManager;
     CharacterData characterData;
@@ -38,6 +39,7 @@ public class CharacterInfoPanel : MonoBehaviour
 
         WireButtons(false);
         UpdateBasics();
+        reserveButton?.onClick.AddListener(OnReserveClicked);
     }
 
     void WireButtons(bool on)
@@ -47,12 +49,14 @@ public class CharacterInfoPanel : MonoBehaviour
             if (btnEquipment != null) btnEquipment.onClick.RemoveAllListeners();
             if (btnInventory != null) btnInventory.onClick.RemoveAllListeners();
             if (btnSkills != null) btnSkills.onClick.RemoveAllListeners();
+            reserveButton?.onClick.RemoveListener(OnReserveClicked);
             return;
         }
 
         if (btnEquipment != null) btnEquipment.onClick.AddListener(OpenEquipment);
         if (btnInventory != null) btnInventory.onClick.AddListener(OpenInventory);
         if (btnSkills != null) btnSkills.onClick.AddListener(OpenSkills);
+        reserveButton?.onClick.AddListener(OnReserveClicked);
     }
 
     void UpdateBasics()
@@ -61,6 +65,19 @@ public class CharacterInfoPanel : MonoBehaviour
             return;
 
         CharacterData c = characterData;
+
+        if (reserveButton != null)
+        {
+            PlayerManager manager = PlayerManager.Instance;
+            PlayerData player = manager != null ? manager.GetCurrentPlayerData() : null;
+            bool reserved = player != null && player.reservedRecruitmentCandidateId == c.ID;
+            reserveButton.interactable = player != null && manager.CanManageCompany &&
+                (reserved || string.IsNullOrEmpty(player.reservedRecruitmentCandidateId));
+            if (reserveButton.image != null)
+                reserveButton.image.color = reserved
+                    ? new Color(1f, 0.75f, 0.2f, 1f)
+                    : new Color(0.55f, 0.55f, 0.55f, 1f);
+        }
 
         if (portrait != null)
             portrait.texture = c.Portrait;
@@ -98,6 +115,11 @@ public class CharacterInfoPanel : MonoBehaviour
                     baseStats[i].text = vals[i];
             }
         }
+    }
+
+    private void OnReserveClicked()
+    {
+        GetComponentInParent<RecruitPanel>()?.ToggleReservation(characterData);
     }
 
     void OpenEquipment()

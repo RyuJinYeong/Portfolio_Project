@@ -24,6 +24,7 @@ public class BattlePresentationHandler : MonoBehaviour
 
     private readonly HashSet<int> animatorParameters = new();
     private AnimCoordinatorComponent animCoordinator;
+    private int twoHandedMovementLayer = -1;
     private RuntimeAnimComposer activeSkillComposer;
     private Coroutine skillSequenceCoroutine;
     private bool isPlayingSkillSequence;
@@ -223,6 +224,21 @@ public class BattlePresentationHandler : MonoBehaviour
 
     public void SetLocomotion(float value)
     {
+        if (animator != null && twoHandedMovementLayer >= 0)
+        {
+            WeaponDefinitionSO weapon = GetComponentInParent<CharacterManager>()?.character?.GetMainWeapon();
+            bool twoHandedMelee = weapon != null && weapon.weaponTags != null &&
+                weapon.weaponTags.Contains(WeaponTag.TwoHanded) &&
+                (weapon.weaponType == WeaponType.Two_HandedSword || weapon.weaponType == WeaponType.Greatsword ||
+                 weapon.weaponType == WeaponType.LongSword || weapon.weaponType == WeaponType.Mace ||
+                 weapon.weaponType == WeaponType.Hammer || weapon.weaponType == WeaponType.Axe ||
+                 weapon.weaponType == WeaponType.Spear);
+            if (animCoordinator != null)
+                animCoordinator.LocomotionPlayable.SetLayerWeight(twoHandedMovementLayer, value > 0f && twoHandedMelee ? 1f : 0f);
+            else
+                animator.SetLayerWeight(twoHandedMovementLayer, value > 0f && twoHandedMelee ? 1f : 0f);
+        }
+
         if (animator != null && animatorParameters.Contains(LocomotionHash))
         {
             if (animCoordinator != null)
@@ -239,17 +255,15 @@ public class BattlePresentationHandler : MonoBehaviour
 
     public void PlaySkill(SkillDefinitionSO skill, Transform target)
     {
-        ScriptableObject_AnimComposer composer = skill != null ? skill.composer : null;
+        ScriptableObject_AnimComposer composer = GetSkillComposer(skill);
 
         StopSkill();
         CurrentSkill = skill;
         CurrentSkillTarget = target;
 
         CharacterManager manager = GetComponentInParent<CharacterManager>();
-        SkillRuntimeData runtime = manager != null && manager.character != null && skill != null
-            ? SkillManager.GetRuntime(manager.character, skill.uid)
-            : null;
-        CurrentSkillUsesOffHand = runtime != null && runtime.useOffHand;
+        CurrentSkillUsesOffHand = skill != null && manager != null &&
+                                  skill.ShouldUseOffHand(manager.character);
 
         if (composer == null)
         {
@@ -269,6 +283,41 @@ public class BattlePresentationHandler : MonoBehaviour
 
         if (!PlayComposer(composer, GetSkillPlaybackRate(skill, composer)))
             PlayAttack();
+    }
+
+    private ScriptableObject_AnimComposer GetSkillComposer(SkillDefinitionSO skill)
+    {
+        if (skill == null)
+            return null;
+
+        CharacterData character = GetComponentInParent<CharacterManager>()?.character;
+        if (character == null)
+            return skill.composer;
+
+        if (skill.monsterOnly && skill.isCounterSkill && skill.composer == null && character.monsterRoleId > 0)
+        {
+            var monster = GameDataRegistry.Instance?.GetMonsterRole(character.monsterRoleId)?.baseMonster;
+            if (skill.counterActionType == CounterActionType.Guard)
+                return monster?.guardComposer;
+            if (skill.counterActionType == CounterActionType.Evade)
+                return monster?.evadeComposer;
+        }
+
+        bool useOffHand = skill.ShouldUseOffHand(character);
+        WeaponDefinitionSO weapon = useOffHand
+            ? character.GetSubWeapon()
+            : character.GetMainWeapon();
+
+        if (weapon == null)
+            return skill.composer;
+
+        bool isTwoHanded = weapon.weaponTags != null &&
+                           weapon.weaponTags.Contains(WeaponTag.TwoHanded);
+        ScriptableObject_AnimComposer composer = isTwoHanded
+            ? skill.twoHandComposer
+            : useOffHand ? skill.offHandComposer : skill.oneHandComposer;
+
+        return composer != null ? composer : skill.composer;
     }
 
     public bool PlayComposer(ScriptableObject_AnimComposer composer)
@@ -355,7 +404,7 @@ public class BattlePresentationHandler : MonoBehaviour
 
     public float GetSkillContactLeadTime(SkillDefinitionSO skill)
     {
-        ScriptableObject_AnimComposer composer = skill != null ? skill.composer : null;
+        ScriptableObject_AnimComposer composer = GetSkillComposer(skill);
 
         if (composer == null || composer.AnimationClip == null)
             return 0f;
@@ -415,7 +464,7 @@ public class BattlePresentationHandler : MonoBehaviour
         if (skill == null)
             return 0f;
 
-        ScriptableObject_AnimComposer composer = skill.composer;
+        ScriptableObject_AnimComposer composer = GetSkillComposer(skill);
 
         if (!HasProjectileImpactBlock(composer) &&
             skill.followUpComposers != null && skill.followUpComposers.Count > 0)
@@ -435,13 +484,15 @@ public class BattlePresentationHandler : MonoBehaviour
 
             foreach (ActionBlockData block in track.ActionBlocks)
             {
-                if (block == null || block.IsDisabled ||
-                    block.Action is not ActionBlock_BattleProjectileVfx)
-                {
-                    continue;
-                }
+                    if (block == null || block.IsDisabled || block.Action == null)
+                    {
+                        continue;
+                    }
 
-                impactTime = Mathf.Max(impactTime, block.EndTime);
+                    if (block.Action is ActionBlock_BattleProjectileVfx)
+                        impactTime = Mathf.Max(impactTime, block.EndTime);
+                    else if (IsSingleHitMeleeAttack(skill) && block.Action.CustomName == "Melee Impact")
+                        impactTime = Mathf.Max(impactTime, block.StartTime);
             }
         }
 
@@ -501,7 +552,7 @@ public class BattlePresentationHandler : MonoBehaviour
     {
         List<ScriptableObject_AnimComposer> sequence = new List<ScriptableObject_AnimComposer>
         {
-            skill.composer
+            GetSkillComposer(skill)
         };
         sequence.AddRange(skill.followUpComposers);
 
@@ -761,6 +812,7 @@ public class BattlePresentationHandler : MonoBehaviour
     {
         animatorParameters.Clear();
         animCoordinator = null;
+        twoHandedMovementLayer = -1;
 
         if (animator == null)
             return;
@@ -793,11 +845,13 @@ public class BattlePresentationHandler : MonoBehaviour
         {
             animCoordinator.SetRootMotionBlocked(true);
             var locomotion = animCoordinator.LocomotionPlayable;
+            twoHandedMovementLayer = locomotion.GetLayerIndex("TwoHandedMovement");
             for (int i = 0; i < locomotion.GetParameterCount(); i++)
                 animatorParameters.Add(locomotion.GetParameter(i).nameHash);
         }
         else
         {
+            twoHandedMovementLayer = animator.GetLayerIndex("TwoHandedMovement");
             foreach (AnimatorControllerParameter parameter in animator.parameters)
                 animatorParameters.Add(parameter.nameHash);
         }

@@ -120,6 +120,7 @@ public class GameManager : MonoBehaviour
         if (pd == null)
             yield break;
 
+        bool returningFromQuest = pd.currentStage != "Town" && stageType == "Town";
         pd.currentStage = stageType;
 
         if (stageType == "Town")
@@ -132,6 +133,7 @@ public class GameManager : MonoBehaviour
         {
             yield return null;
 
+            var storageBefore = ExpeditionReportData.CountItems(pd.accountStorage);
             SharedInventoryUtility.TransferExpeditionToCompany(pd);
 
             if (claimCompletedQuestRewards)
@@ -139,6 +141,14 @@ public class GameManager : MonoBehaviour
 
             MercenaryGenerator.ResetRecruitmentRefreshCost(pd);
             MercenaryGenerator.RefreshRecruitmentCandidates(pd);
+            if (returningFromQuest)
+            {
+                pd.townShopStock = null;
+                pd.townShopBuyback?.Clear();
+            }
+
+            if (pd.expeditionReport != null && !pd.expeditionReport.finished)
+                pd.expeditionReport.Finish(pd, storageBefore);
 
             PlayerManager.Instance?.SavePlayerDataToPlayFab();
 
@@ -175,6 +185,9 @@ public class GameManager : MonoBehaviour
                 continue;
 
             character.CurrentHp = character.FinalStats.MaxHp;
+            character.PotionTolerance = 0;
+            character.PotionPoisons?.Clear();
+            StatusEffectProcessor.SyncPoisonStatus(character);
 
             if (pooledCharacter != null &&
                 pooledCharacter.character != null &&
@@ -182,6 +195,9 @@ public class GameManager : MonoBehaviour
                 pooledCharacter.character.FinalStats != null)
             {
                 pooledCharacter.character.CurrentHp = pooledCharacter.character.FinalStats.MaxHp;
+                pooledCharacter.character.PotionTolerance = 0;
+                pooledCharacter.character.PotionPoisons?.Clear();
+                StatusEffectProcessor.SyncPoisonStatus(pooledCharacter.character);
                 pooledCharacter.UpdateCharacterUI();
             }
 
@@ -207,6 +223,7 @@ public class GameManager : MonoBehaviour
             return;
         }
 
+        pd.NormalizeFormation(pd.activeCharacterIds);
         int front = 0;
         int back = 0;
 
@@ -251,7 +268,8 @@ public class GameManager : MonoBehaviour
                         return;
                     }
 
-                    Transform spawn = allySpawns[spawnIndex];
+                    Transform spawn = SpawnPointManager.Instance.GetFormationSpawnPoint(true, isFront,
+                        pd.positions.Find(p => p.characterId == characterId).formationLane);
                     SpawnCharacter(ch, spawn);
                 }
                 finally
@@ -333,6 +351,7 @@ public class GameManager : MonoBehaviour
         allCharacters.Clear();
 
         List<string> activeCharacterIds = playerData.activeCharacterIds;
+        playerData.NormalizeFormation(activeCharacterIds);
 
         int frontCount = 0;
         int backCount = 0;
@@ -377,7 +396,8 @@ public class GameManager : MonoBehaviour
                         return;
                     }
 
-                    Transform point = allySpawnPoints[spawnIndex];
+                    Transform point = SpawnPointManager.Instance.GetFormationSpawnPoint(true, isFront,
+                        playerData.positions.Find(p => p.characterId == characterId).formationLane);
                     SpawnCharacter(characterData, point);
                 }
                 finally
@@ -408,8 +428,24 @@ public class GameManager : MonoBehaviour
             return;
         }
 
+        if (GreedDungeon.IsActive && QuestManager.Instance.active.greed.settled)
+        {
+            GreedDungeon.FinishSolo(QuestManager.Instance.active.greed.failed);
+            return;
+        }
+        if (GreedDungeon.IsActive && routeNode.cleared)
+        {
+            if (QuestManager.Instance.active.greed.pendingLoot.Count > 0)
+                UIManager.Instance?.greedDungeonPanel?.Open();
+            else UIManager.Instance?.OpenQuestNodeMap();
+            return;
+        }
         switch (routeNode.type)
         {
+            case QuestRouteNodeType.GreedChest:
+            case QuestRouteNodeType.GreedGate:
+                UIManager.Instance?.greedDungeonPanel?.Open();
+                break;
             case QuestRouteNodeType.RandomEncounter:
                 if (routeNode.encounterResolved &&
                     routeNode.encounterMonsterRoleIds != null &&
@@ -493,7 +529,12 @@ public class GameManager : MonoBehaviour
             }
         }
 
-        if (routeNode.type == QuestRouteNodeType.Elite && eliteMonsterIds.Count == 0)
+        var runtime = QuestManager.Instance.active;
+        var condition = runtime.greed == null && !runtime.stageConditionRemoved
+            ? GameDataRegistry.Instance.GetStatusEffect(quest.stageConditionId) : null;
+        if ((routeNode.type == QuestRouteNodeType.Elite ||
+             (routeNode.type == QuestRouteNodeType.Boss && condition?.bossNodeEliteCount > 0)) &&
+            eliteMonsterIds.Count == 0)
         {
             foreach (MonsterRoleSO role in GameDataRegistry.Instance.GetMonsterRolesByTypeAndTags(
                          CharacterType.Elite,
@@ -506,17 +547,30 @@ public class GameManager : MonoBehaviour
 
         System.Random random = new System.Random(quest.seed ^ (routeNode.id * 397));
         int recommendedPartySize = Mathf.Clamp(quest.recommendedPartySize, 1, 4);
-        int enemyCount = Mathf.Min(5, recommendedPartySize + random.Next(0, 2));
+        int extraMonsters = routeNode.type == QuestRouteNodeType.Battle ? QuestManager.Instance.active.greed?.penalties[14] ?? 0 : 0;
+        int enemyCount = Mathf.Min(5, recommendedPartySize + random.Next(0, 2) + extraMonsters);
         List<int> monsterRoleIds = new List<int>();
 
         if (routeNode.type == QuestRouteNodeType.Boss && quest.bossUid != 0 &&
             GameDataRegistry.Instance.GetMonsterRole(quest.bossUid) != null)
         {
             monsterRoleIds.Add(quest.bossUid);
+            if (condition?.bossPairs?.Count > 0 && quest.secondaryBossUid != 0 &&
+                condition.bossPairs.Exists(pair =>
+                    (pair.x == quest.bossUid && pair.y == quest.secondaryBossUid) ||
+                    (pair.y == quest.bossUid && pair.x == quest.secondaryBossUid)) &&
+                GameDataRegistry.Instance.GetMonsterRole(quest.secondaryBossUid)?.characterType == CharacterType.Boss &&
+                monsterRoleIds.Count < enemyCount)
+                monsterRoleIds.Add(quest.secondaryBossUid);
+            if (condition?.bossNodeEliteCount > 0 && eliteMonsterIds.Count > 0 && monsterRoleIds.Count < enemyCount)
+                monsterRoleIds.Add(eliteMonsterIds[random.Next(eliteMonsterIds.Count)]);
         }
         else if (routeNode.type == QuestRouteNodeType.Elite && eliteMonsterIds.Count > 0)
         {
             monsterRoleIds.Add(eliteMonsterIds[random.Next(0, eliteMonsterIds.Count)]);
+            int eliteCount = Mathf.Min(enemyCount, Mathf.Clamp(condition?.eliteNodeEliteCount ?? 1, 1, 2));
+            while (monsterRoleIds.Count < eliteCount)
+                monsterRoleIds.Add(eliteMonsterIds[random.Next(eliteMonsterIds.Count)]);
         }
 
         while (monsterRoleIds.Count < enemyCount && normalMonsterIds.Count > 0)
@@ -558,7 +612,8 @@ public class GameManager : MonoBehaviour
             int backIndex = frontCount;
             foreach (CharacterManager ally in allies)
             {
-                Transform point = allyPoints[ally.isFront ? frontIndex++ : backIndex++];
+                Transform point = SpawnPointManager.Instance.GetFormationSpawnPoint(true, ally.isFront, ally.formationLane)
+                    ?? allyPoints[ally.isFront ? frontIndex++ : backIndex++];
                 ally.transform.SetPositionAndRotation(point.position, point.rotation);
             }
         }
@@ -591,6 +646,17 @@ public class GameManager : MonoBehaviour
                 frontRoleIds.Add(roleId);
             else
                 backRoleIds.Add(roleId);
+        }
+
+        while (frontRoleIds.Count > FormationUtility.LaneCount)
+        {
+            backRoleIds.Add(frontRoleIds[frontRoleIds.Count - 1]);
+            frontRoleIds.RemoveAt(frontRoleIds.Count - 1);
+        }
+        while (backRoleIds.Count > FormationUtility.LaneCount)
+        {
+            frontRoleIds.Add(backRoleIds[backRoleIds.Count - 1]);
+            backRoleIds.RemoveAt(backRoleIds.Count - 1);
         }
 
         Transform[] spawnPoints = SpawnPointManager.Instance.GetEnemySpawnPoints(
@@ -627,6 +693,7 @@ public class GameManager : MonoBehaviour
                 monster.CurrentMentality = monster.FinalStats.MaxMentality;
             }
 
+            GreedDungeon.ApplyMonster(monster, QuestManager.Instance?.active);
             if (monster != null)
                 SpawnEnemy(monster, spawnPoints[i], i < frontRoleIds.Count);
         }
@@ -639,6 +706,16 @@ public class GameManager : MonoBehaviour
 
     public void SpawnSharedBattle(List<MultiplayerSession.SharedMonster> monsters)
     {
+        var formation = new PlayerData();
+        foreach (var monster in monsters)
+            formation.SetPosition(monster.character.id, monster.isFront, monster.formationLane);
+        formation.NormalizeFormation(monsters.Select(monster => monster.character.id).ToList());
+        foreach (var monster in monsters)
+        {
+            var position = formation.positions.Find(p => p.characterId == monster.character.id);
+            monster.isFront = position.isFront;
+            monster.formationLane = position.formationLane;
+        }
         if (QuestManager.Instance.GetCurrentRouteNode().type == QuestRouteNodeType.RandomEncounter)
         {
             StageManager.Instance.ActivateEncounterBattle();
@@ -649,7 +726,8 @@ public class GameManager : MonoBehaviour
             int backIndex = front;
             foreach (var ally in allies)
             {
-                var point = points[ally.isFront ? frontIndex++ : backIndex++];
+                var point = SpawnPointManager.Instance.GetFormationSpawnPoint(true, ally.isFront, ally.formationLane)
+                    ?? points[ally.isFront ? frontIndex++ : backIndex++];
                 ally.transform.SetPositionAndRotation(point.position, point.rotation);
             }
         }
@@ -665,7 +743,8 @@ public class GameManager : MonoBehaviour
             var data = SaveMapper.FromDto(monster.character);
             data.monsterRoleId = monster.roleId;
             data.GrantsExperience = monster.grantsExperience;
-            SpawnEnemy(data, spawns[monster.isFront ? f++ : b++], monster.isFront);
+            SpawnEnemy(data, SpawnPointManager.Instance.GetFormationSpawnPoint(false, monster.isFront, monster.formationLane)
+                ?? spawns[monster.isFront ? f++ : b++], monster.isFront);
         }
     }
 
@@ -686,7 +765,8 @@ public class GameManager : MonoBehaviour
                 var data = SaveMapper.FromDto(slot.character);
                 data.IsMine = team == 0;
                 data.GrantsExperience = false;
-                SpawnCharacter(data, points[slot.isFront ? f++ : b++]);
+                SpawnCharacter(data, spawner.GetFormationSpawnPoint(team == 0, slot.isFront, slot.formationLane)
+                    ?? points[slot.isFront ? f++ : b++]);
             }
         }
     }
@@ -778,8 +858,10 @@ public class GameManager : MonoBehaviour
         CharacterManager characterManager = allyCharacter.GetComponent<CharacterManager>();
         if (characterManager != null)
         {
-            if (MultiplayerSession.Instance != null && MultiplayerSession.Instance.InExpedition)
-                characterManager.isFront = PlayerManager.Instance.GetCurrentPlayerData().TryGetPosition(characterData.ID, out bool frontRow) && frontRow;
+            var spawner = SpawnPointManager.Instance;
+            characterManager.isFront = System.Array.IndexOf(spawner.allyFrontRowSpawnPoints, spawnPoint) >= 0 ||
+                System.Array.IndexOf(spawner.enemyFrontRowSpawnPoints, spawnPoint) >= 0;
+            characterManager.formationLane = spawner.GetFormationLane(spawnPoint);
             characterManager.InitializeCharacter(characterData);
             characterManager.battlePresentationHandler?.BindVisual(
                 characterManager.transform,
@@ -823,6 +905,7 @@ public class GameManager : MonoBehaviour
         if (characterManager != null)
         {
             characterManager.isFront = isFront;
+            characterManager.formationLane = SpawnPointManager.Instance.GetFormationLane(spawnPoint);
             characterManager.InitializeCharacter(enemyData);
 
             if (modelPrefab != null)
@@ -832,7 +915,6 @@ public class GameManager : MonoBehaviour
 
                 GameObject visual = Instantiate(modelPrefab, gameObject.transform);
                 visual.transform.SetLocalPositionAndRotation(Vector3.zero, Quaternion.identity);
-                visual.transform.localScale = Vector3.one;
 
                 CharacterCustomization visualCustomization = visual.GetComponentInChildren<CharacterCustomization>(true);
                 if (visualCustomization != null)

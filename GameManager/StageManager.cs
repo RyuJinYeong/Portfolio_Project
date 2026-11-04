@@ -399,6 +399,8 @@ public class StageManager : MonoBehaviour
         QuestRouteNodeType nodeType = currentNode != null
             ? currentNode.type
             : QuestRouteNodeType.Battle;
+        if (nodeType == QuestRouteNodeType.GreedChest || nodeType == QuestRouteNodeType.GreedGate)
+            nodeType = QuestRouteNodeType.Battle;
         activeQuestMapLayout?.ActivateArea(nodeType);
         AlignSpawnPointManager(nodeType);
     }
@@ -527,29 +529,5 @@ public class StageManager : MonoBehaviour
         }
 
         DynamicGI.UpdateEnvironment();
-    }
-}
-
-
-public static class StagePreloadPolicy
-{
-    // 스테이지 타입별로 어떤 캐릭터들의 스킬 아이콘을 미리 로드할지 정의
-    public static IEnumerable<string> GetPreloadCharacterIds(PlayerData pd, string stageType)
-    {
-        if (pd == null) yield break;
-
-        switch (stageType)
-        {
-            case "Town":
-                // 로비: 보유(플레이어블) 전체
-                foreach (var id in pd.characterIds) yield return id;
-                break;
-
-            // 필요하면 케이스 추가: "PvP", "Field", "Raid" 등
-            default:
-                // 전투류 기본값: 출정 멤버만
-                foreach (var id in pd.activeCharacterIds) yield return id;
-                break;
-        }
     }
 }

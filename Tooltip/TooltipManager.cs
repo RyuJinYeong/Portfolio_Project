@@ -314,12 +314,14 @@ public class TooltipManager : MonoBehaviour
         }
         else
         {
-            displayName = equipment != null && !string.IsNullOrEmpty(equipment.displayName)
+            displayName = item is MaterialDefinitionSO material ? material.GetDisplayName(slot) : equipment != null && !string.IsNullOrEmpty(equipment.displayName)
                 ? equipment.displayName
                 : item.itemName;
         }
 
         string typeText = GetItemTypeText(slot, item, equipment);
+        var displayedPotion = item is ConsumableDefinitionSO potionDefinition ? PotionEffects.Resolve(slot, potionDefinition) : null;
+        if (!string.IsNullOrEmpty(slot.potion?.generatedName)) displayName = slot.potion.generatedName;
         string detailText = BuildItemDescription(slot, item, equipment);
 
         if (skillIcon != null)
@@ -334,7 +336,8 @@ public class TooltipManager : MonoBehaviour
         if (skillSpeedText != null)
         {
             skillSpeedText.text = equipment != null
-                ? $"티어 {equipment.tier} / {equipment.rarity}"
+                ? $"티어 {equipment.tier} · {equipment.rarity} · {equipment.QualityText}"
+                : displayedPotion != null ? (slot.potion != null ? $"{slot.potion.grade}급 · " : "") + displayedPotion.QualityText
                 : slot.count > 1
                     ? $"보유 수량: {slot.count}"
                     : "";
@@ -349,7 +352,8 @@ public class TooltipManager : MonoBehaviour
         if (tooltipText != null && skillNameText == null && descriptionText == null)
         {
             tooltipText.text =
-                $"<b>{displayName}</b>\n{typeText}\n{detailText}";
+                $"<b>{displayName}</b>\n{typeText}\n" +
+                (equipment != null ? $"티어 {equipment.tier} · {equipment.rarity} · {equipment.QualityText}\n" : "") + detailText;
         }
 
         UpdateTooltipPosition(position);
@@ -422,12 +426,13 @@ public class TooltipManager : MonoBehaviour
     public void ShowCounterSuccessChance(
         int chance,
         SkillStyle counterStyle,
-        SkillStyle attackStyle)
+        SkillStyle attackStyle,
+        string costDescription = null)
     {
         if (counterChanceText == null)
             return;
 
-        counterChanceText.text = $"{Mathf.Clamp(chance, 0, 100)}%";
+        counterChanceText.text = $"{Mathf.Clamp(chance, 0, 100)}%" + (string.IsNullOrEmpty(costDescription) ? "" : "\n" + costDescription);
         counterChanceText.color = SkillStyleUtility.Beats(counterStyle, attackStyle)
             ? counterChanceAdvantageColor
             : SkillStyleUtility.Beats(attackStyle, counterStyle)
@@ -596,6 +601,11 @@ public class TooltipManager : MonoBehaviour
                 }
             }
         }
+        else if (item is MaterialDefinitionSO)
+        {
+            AppendSection(builder, "재료 성질");
+            AppendLine(builder, MaterialDescription(slot));
+        }
         else if (item is ConsumableDefinitionSO consumable)
         {
             AppendSection(builder, "사용 효과");
@@ -668,6 +678,8 @@ public class TooltipManager : MonoBehaviour
         AppendStat(builder, "마법 스킬 특화 (%)", stats.MagicSpecialization);
         AppendStat(builder, "몬스터 스킬 특화 (%)", stats.MonsterSpecialization);
         AppendStat(builder, "지도 탐지 범위", stats.MapDetectionRange);
+        AppendStat(builder, "골드 획득률 (%)", stats.GoldAcquisitionRateBonus);
+        AppendStat(builder, "아이템 드롭률 (%)", stats.ItemDropRateBonus);
         AppendStat(builder, "처치 시 HP 회복", stats.KillHpRecovery);
         AppendStat(builder, "처치 시 지구력 회복", stats.KillStaminaRecovery);
         AppendStat(builder, "처치 시 정신력 회복", stats.KillMentalityRecovery);
@@ -680,10 +692,50 @@ public class TooltipManager : MonoBehaviour
         AppendStat(builder, "최대 레벨업 상승치", stats.MaxLevelUpStatGainBonus);
     }
 
+    public static string MaterialDescription(InventorySlotData slot)
+    {
+        var definition = GameDataRegistry.Instance?.GetItem(slot.itemUid) as MaterialDefinitionSO;
+        var material = MaterialInstanceData.FromSlot(slot, definition);
+        if (material == null) return "";
+        var text = new StringBuilder($"T{material.tier} · {material.rarity}");
+        foreach (var property in material.properties ?? new List<MaterialPropertyData>())
+        {
+            var data = GameDataRegistry.Instance.GetMaterialProperty(property.propertyId);
+            int grade = Mathf.Clamp(Mathf.FloorToInt(Mathf.Log(Mathf.Max(1, property.strength), 2)), 0, 6);
+            bool tolerance = data != null && (data.alchemyEffect == AlchemyPropertyEffect.Tolerance || data.alchemyEffect == AlchemyPropertyEffect.Purification);
+            int amount = tolerance ? AlchemyCrafting.ToleranceValue(GameDataRegistry.Instance.alchemyRecipes.Find(r => r != null && r.isFreeAlchemy), property.strength) : property.strength;
+            text.Append($"\n{(data != null ? data.propertyName : property.propertyId.ToString())} ({(TraitGrade)grade}) · {amount}{(tolerance ? " 내성" : "")}");
+            if (data == null) continue;
+            var favored = new List<string>();
+            foreach (var affix in data.favoredAffixes ?? new List<EquipmentAffixDefinitionSO>())
+                if (affix != null && !favored.Contains(affix.affixName)) favored.Add(affix.affixName);
+            if (favored.Count > 0) text.Append("\n  대장 우대: " + string.Join(" · ", favored));
+            foreach (var source in GameDataRegistry.Instance.materialProperties)
+            {
+                if (source == null) continue;
+                foreach (var combination in source.forgeCombinations ?? new List<MaterialAffixCombination>())
+                {
+                    if (combination?.otherProperty == null || (source != data && combination.otherProperty != data)) continue;
+                    var targets = new List<string>();
+                    foreach (var affix in combination.affixes ?? new List<EquipmentAffixDefinitionSO>())
+                        if (affix != null && !targets.Contains(affix.affixName)) targets.Add(affix.affixName);
+                    if (targets.Count == 0) continue;
+                    var other = source == data ? combination.otherProperty : source;
+                    text.Append($"\n  + {other.propertyName} → {string.Join(" · ", targets)}");
+                }
+            }
+        }
+        if (material.properties == null || material.properties.Count == 0) text.Append("\n성질 없음");
+        if (slot.craftingLocked) text.Append("\n재료 잠금: 제작·시설 강화·판매·버리기에서 보호");
+        return text.ToString();
+    }
+
     private string GetConsumableEffectText(
         InventorySlotData slot,
         ConsumableDefinitionSO consumable)
     {
+        var potion = PotionEffects.Resolve(slot, consumable);
+        if (potion != null) return PotionEffects.Describe(potion);
         switch (consumable.consumableType)
         {
             case ConsumableType.HealHp:
@@ -1007,7 +1059,10 @@ public class TooltipManager : MonoBehaviour
                     ? status.statusName
                     : $"상태이상 {applyData.statusEffectId}";
 
-                text.Append($"\n{statusName} {applyData.stackAmount}스택 적용 (기본 확률 {applyData.baseChance}%, 능력치·저항 보정)");
+                if (applyData.statusEffectId == StatusEffectProcessor.PoisonStatusId)
+                    text.Append($"\n{statusName} 1 부여를 {applyData.stackAmount}회 시도 (매회 기본 확률 {applyData.baseChance}%, 능력치·저항 보정 후 12/(12+중독 수치) 적용)");
+                else
+                    text.Append($"\n{statusName} {applyData.stackAmount}스택 적용 (기본 확률 {applyData.baseChance}%, 능력치·저항 보정)");
             }
         }
 
@@ -1048,6 +1103,9 @@ public class TooltipManager : MonoBehaviour
         return type switch
         {
             AttackEffectType.Breakthrough => "돌파",
+            AttackEffectType.Crush => "압쇄 (가드 일반 성공 획득 방어도 -50%)",
+            AttackEffectType.Feint => "허초 (패링 성공률 -15%p)",
+            AttackEffectType.Tracking => "추적 (회피 일반 성공 피해 감소량 60% 적용)",
             _ => "-"
         };
     }

@@ -21,6 +21,7 @@ public class CharacterTargeting : MonoBehaviour
     private bool isTargeting = false;
     public bool isDefenseSkillTargeting = false;
     private bool isDefenseCharacterTargeting = false;
+    private bool showingProtectionCost;
 
     public int curveResolution = 50;
 
@@ -122,10 +123,7 @@ public class CharacterTargeting : MonoBehaviour
 
         if (isTargeting)
         {
-            if (isDefenseSkillTargeting)
-                HandleDefenseSkillTargeting();
-            else
-                HandleSkillTargeting();
+            HandleSkillTargeting();
         }
 
         if (isDefenseCharacterTargeting)
@@ -156,48 +154,29 @@ public class CharacterTargeting : MonoBehaviour
         }
     }
 
-    private void HandleDefenseSkillTargeting()
-    {
-        if (Input.GetMouseButtonDown(0) && !EventSystem.current.IsPointerOverGameObject())
-        {
-            Ray ray = mainCamera.ScreenPointToRay(Input.mousePosition);
-
-            if (Physics.Raycast(ray, out RaycastHit hit))
-            {
-                CharacterManager targetCharacter = hit.transform.GetComponentInParent<CharacterManager>();
-
-                if (targetCharacter != null)
-                {
-                    SelectTarget(targetCharacter);
-                }
-            }
-        }
-        else
-        {
-            UpdateBezierCurve();
-        }
-    }
-
     private void HandleDefenseTargeting()
     {
-        if (Input.GetMouseButtonDown(0) && !EventSystem.current.IsPointerOverGameObject())
+        CharacterManager target = null;
+        if (!EventSystem.current.IsPointerOverGameObject())
         {
             Ray ray = mainCamera.ScreenPointToRay(Input.mousePosition);
-
-            if (Physics.Raycast(ray, out RaycastHit hit))
-            {
-                CharacterManager targetCharacter = hit.transform.GetComponentInParent<CharacterManager>();
-
-                if (targetCharacter != null)
-                {
-                    SelectDefenseTarget(targetCharacter);
-                }
-            }
+            if (Physics.Raycast(ray, out RaycastHit hit)) target = hit.transform.GetComponentInParent<CharacterManager>();
         }
-        else
+        if (target?.character != null && target.character.IsAlive && selectedCharacter != null &&
+            target.character.IsMine == selectedCharacter.character.IsMine &&
+            TurnManager.Instance?.currentCharacter?.GetSkillQueue().Exists(entry => entry != null && entry.target == target) == true)
         {
-            UpdateBezierCurve();
+            int cost = selectedCharacter.combatHandler.GetProtectionSelectionCost(target);
+            TooltipManager.Instance?.ShowTooltip($"보호 접근 지구력 {cost} (이번 공격 묶음에 1회)\n대응 스킬은 각 기술의 기본 비용을 사용합니다.", Input.mousePosition);
+            showingProtectionCost = true;
         }
+        else if (showingProtectionCost)
+        {
+            TooltipManager.Instance?.HideTooltip();
+            showingProtectionCost = false;
+        }
+        if (Input.GetMouseButtonDown(0) && target != null) SelectDefenseTarget(target);
+        else UpdateBezierCurve();
     }
 
     public void OpenPlayerInventory()
@@ -540,6 +519,12 @@ public class CharacterTargeting : MonoBehaviour
             !selectedCharacter.character.IsAlive)
             return;
 
+        if (target != selectedCharacter && selectedCharacter.character.IsSelfPreservationActive)
+        {
+            Debug.Log("자기보신: 체력이 50% 이하일 때 다른 아군을 보호할 수 없습니다.");
+            return;
+        }
+
         CharacterManager attacker = TurnManager.Instance != null
             ? TurnManager.Instance.currentCharacter
             : null;
@@ -555,6 +540,18 @@ public class CharacterTargeting : MonoBehaviour
 
         if (target.character.IsMine == selectedCharacter.character.IsMine)
         {
+            int approachCost = selectedCharacter.combatHandler.GetProtectionSelectionCost(target);
+            int available = selectedCharacter.character.CurrentStamina;
+            foreach (var entry in selectedCharacter.combatHandler.GetCounterSkillQueue())
+                if (entry != null && entry.resourcesConsumed)
+                    available += entry.paidStaminaCost >= 0 ? entry.paidStaminaCost : entry.skill?.staminaCost ?? 0;
+            if (available < approachCost)
+            {
+                TooltipManager.Instance?.ShowTooltip($"보호 접근 지구력 {approachCost} 필요\n지구력이 부족합니다.", Input.mousePosition);
+                return;
+            }
+            selectedCharacter.combatHandler.SetDefenseTarget(target);
+            if (MultiplayerSession.Instance?.IsBattleReplica == true || TurnManager.Instance.defenseTarget != target) return;
             selectedTarget = target;
             isDefenseCharacterTargeting = false;
 
@@ -562,7 +559,6 @@ public class CharacterTargeting : MonoBehaviour
 
             Debug.Log($"{selectedCharacter.character.Name}가 {target.character.Name}을 방어합니다.");
 
-            selectedCharacter.combatHandler.SetDefenseTarget(target);
             StopTargeting();
 
             UIManager.Instance.UpdateHotbarSkills(selectedCharacter);
@@ -571,6 +567,11 @@ public class CharacterTargeting : MonoBehaviour
 
     public void StopTargeting()
     {
+        if (showingProtectionCost)
+        {
+            TooltipManager.Instance?.HideTooltip();
+            showingProtectionCost = false;
+        }
         isTargeting = false;
         isDefenseSkillTargeting = false;
         isDefenseCharacterTargeting = false;

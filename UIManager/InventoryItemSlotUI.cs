@@ -143,13 +143,17 @@ public class InventoryItemSlotUI : MonoBehaviour,
                 return runtime.displayName;
         }
 
-        return item.itemName;
+        if (item is MaterialDefinitionSO material)
+            return (slot.craftingLocked ? "[잠금] " : "") + material.GetDisplayName(slot);
+        return slot.potion != null ? $"{(string.IsNullOrEmpty(slot.potion.generatedName) ? item.itemName : slot.potion.generatedName)} ({slot.potion.grade})" : item.itemName;
     }
 
     private static Color GetFrameColor(
         InventorySlotData slot,
         ItemDefinitionSO item)
     {
+        if (slot != null && item is MaterialDefinitionSO material)
+            return EquipmentRarityUtility.GetColor(MaterialInstanceData.FromSlot(slot, material).rarity);
         if (slot == null || !(item is EquipmentDefinitionSO))
             return Color.white;
 

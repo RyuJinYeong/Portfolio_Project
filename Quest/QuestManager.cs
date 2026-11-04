@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 
 public enum QuestStatus
@@ -33,7 +34,8 @@ public enum QuestRewardKind
 {
     None,
     Equipment,
-    Skill
+    Skill,
+    GreedTicket
 }
 
 
@@ -97,7 +99,9 @@ public enum QuestRouteNodeType
     Boss = 2,
     Elite = 3,
     RandomEncounter = 4,
-    Rest = 5
+    Rest = 5,
+    GreedChest = 6,
+    GreedGate = 7
 }
 
 
@@ -112,6 +116,8 @@ public class QuestRouteNode
     public List<int> nextNodeIds = new();
     public bool cleared;
     public string encounterId;
+    public List<TownShopBuybackItem> merchantStock;
+    public Dictionary<string, List<TownShopBuybackItem>> merchantInventories = new();
     public bool encounterResolved;
     public List<int> encounterMonsterRoleIds = new();
     public bool encounterInsightRolled;
@@ -134,6 +140,7 @@ public class QuestEncounterRuntimeEffect
 [Serializable]
 public class QuestDef
 {
+    public bool isGreedDungeon;
     public string id;
 
     // 원정대 전멸 후 한 번만 발행되는 구출 의뢰 정보
@@ -150,6 +157,10 @@ public class QuestDef
     public QuestDifficulty difficulty;
 
     public string stageKey;
+
+    public int stageConditionId;
+    public int stageConditionStacks = 1;
+    public int secondaryBossUid;
 
     // QuestStageDefinitionSO.mapPrefabs에서 선택된 맵 인덱스
     public int mapPrefabIndex = -1;
@@ -186,6 +197,10 @@ public class QuestBoardEntry
 [Serializable]
 public class ActiveQuestRuntime
 {
+    public bool stageConditionRemoved;
+    public int conditionSourceNodeId = -1;
+    public GreedDungeonState greed;
+    public List<StatusEffectRuntimeData> expeditionStatuses = new();
     public QuestDef def;
 
     public QuestStatus status;
@@ -242,6 +257,20 @@ public class QuestManager : MonoBehaviour
         private set;
     }
 
+    [Header("Travel Funds")]
+    public int[] travelGoldCaps = { 1000, 1500, 2200, 3000, 4000 };
+    [Range(0, 100)] public int travelDifficultyBonusPercent = 15;
+    [Range(0, 100)] public int recommendedTravelGoldPercent = 50;
+
+    public int GetTravelGoldLimit(QuestDef quest, bool recommended = false)
+    {
+        if (quest == null || quest.id == "friendly" || travelGoldCaps == null || travelGoldCaps.Length == 0) return 0;
+        int basis = Mathf.Max(0, travelGoldCaps[Mathf.Clamp(quest.tier - 1, 0, travelGoldCaps.Length - 1)]);
+        long limit = (long)basis * (100 + Mathf.Clamp((int)quest.difficulty, 0, 2) *
+            Mathf.Clamp(travelDifficultyBonusPercent, 0, 100)) / 100;
+        if (recommended) limit = limit * Mathf.Clamp(recommendedTravelGoldPercent, 0, 100) / 100;
+        return (int)System.Math.Min(int.MaxValue, limit);
+    }
 
     [Header("Quest Tier")]
     [SerializeField]
@@ -271,6 +300,10 @@ public class QuestManager : MonoBehaviour
     [SerializeField]
     [Range(0, 100)]
     private int eliteSpawnChance = 20;
+
+    [Header("Quest Conditions")]
+    [SerializeField, Range(0, 100)] private int stageConditionChance = 40;
+    [SerializeField] private List<int> commonConditionIds = new() { 9411, 9412, 9413 };
 
 
     public List<QuestBoardEntry> board =
@@ -314,6 +347,8 @@ public class QuestManager : MonoBehaviour
     public void GenerateBoardIfEmpty(
         int targetCount = BoardQuestCount)
     {
+        if (targetCount == BoardQuestCount)
+            targetCount = PlayerManager.Instance.GetCurrentPlayerData()?.QuestCapacity ?? BoardQuestCount;
         if (board == null)
         {
             board =
@@ -334,14 +369,15 @@ public class QuestManager : MonoBehaviour
             }
         }
 
-        if (board.Count >= targetCount)
+        int visibleQuestCount = board.FindAll(entry => entry?.def?.isGreedDungeon != true).Count;
+        if (visibleQuestCount >= targetCount)
             return;
 
 
-        while (board.Count < targetCount)
+        while (visibleQuestCount < targetCount)
         {
             QuestDef quest =
-                GenerateOneQuest(board.Count);
+                GenerateOneQuest(visibleQuestCount);
 
             if (quest == null)
                 break;
@@ -356,6 +392,7 @@ public class QuestManager : MonoBehaviour
                     status =
                         QuestStatus.Board
                 });
+            visibleQuestCount++;
         }
 
 
@@ -367,6 +404,8 @@ public class QuestManager : MonoBehaviour
         bool preserveReserved = true,
         int targetCount = BoardQuestCount)
     {
+        if (targetCount == BoardQuestCount)
+            targetCount = PlayerManager.Instance.GetCurrentPlayerData()?.QuestCapacity ?? BoardQuestCount;
         if (board == null)
         {
             board =
@@ -383,7 +422,8 @@ public class QuestManager : MonoBehaviour
             if (entry == null || entry.def == null)
                 continue;
 
-            if (entry.def.isRescueQuest)
+            if (entry.def.isRescueQuest ||
+                entry.def.id == PlayerManager.Instance.GetCurrentPlayerData()?.acceptedQuest?.id)
                 keep.Add(entry);
         }
 
@@ -394,7 +434,7 @@ public class QuestManager : MonoBehaviour
             {
                 if (entry == null ||
                     entry.def == null ||
-                    entry.def.isRescueQuest)
+                    keep.Contains(entry))
                 {
                     continue;
                 }
@@ -526,6 +566,39 @@ public class QuestManager : MonoBehaviour
 
     #region Accept / Reserve / Complete
 
+    public bool TrySetAcceptedQuest(QuestDef quest)
+    {
+        var manager = PlayerManager.Instance;
+        var player = manager?.GetCurrentPlayerData();
+        var session = MultiplayerSession.Instance;
+        if (player == null || player.currentStage != "Town" || active != null ||
+            manager.suppressRemotePersistence || session?.InExpedition == true ||
+            (session?.Connected == true && !session.IsHost)) return false;
+
+        var previous = player.acceptedQuest;
+        if (previous != null && manager.SharedCheckpoint?.runtime?.def?.id == previous.id)
+            return false;
+        if (quest != null)
+        {
+            if (string.IsNullOrEmpty(quest.id) || quest.isGreedDungeon ||
+                (previous != null && previous.id != quest.id)) return false;
+            if (previous?.id == quest.id) return true;
+            var entry = board.Find(e => e?.def?.id == quest.id &&
+                (e.status == QuestStatus.Board || e.status == QuestStatus.Reserved));
+            if (entry == null) return false;
+            player.acceptedQuest = GreedDungeon.Copy(entry.def);
+        }
+        else player.acceptedQuest = null;
+
+        if (!manager.TrySavePlayerData())
+        {
+            player.acceptedQuest = previous;
+            return false;
+        }
+        OnBoardChanged?.Invoke();
+        return true;
+    }
+
     public bool CanAccept()
     {
         return active == null;
@@ -585,7 +658,8 @@ public class QuestManager : MonoBehaviour
                 status = QuestStatus.Board
             });
 
-        while (board.Count > BoardQuestCount)
+        while (board.FindAll(entry => entry?.def?.isGreedDungeon != true).Count >
+            (PlayerManager.Instance.GetCurrentPlayerData()?.QuestCapacity ?? BoardQuestCount))
         {
             int removeIndex = -1;
 
@@ -595,7 +669,7 @@ public class QuestManager : MonoBehaviour
 
                 if (entry != null &&
                     entry.def != null &&
-                    !entry.def.isRescueQuest &&
+                    !entry.def.isRescueQuest && !entry.def.isGreedDungeon &&
                     entry.status != QuestStatus.Reserved)
                 {
                     removeIndex = i;
@@ -608,7 +682,7 @@ public class QuestManager : MonoBehaviour
                 for (int i = board.Count - 1; i > 0; i--)
                 {
                     if (board[i]?.def != null &&
-                        !board[i].def.isRescueQuest)
+                        !board[i].def.isRescueQuest && !board[i].def.isGreedDungeon)
                     {
                         removeIndex = i;
                         break;
@@ -651,9 +725,28 @@ public class QuestManager : MonoBehaviour
                     ));
 
 
-        if (entry == null)
+        var player = PlayerManager.Instance.GetCurrentPlayerData();
+        if (player?.acceptedQuest?.id == questId)
+            entry = new QuestBoardEntry { def = GreedDungeon.Copy(player.acceptedQuest), status = QuestStatus.Board };
+
+        if (partyIds == null || partyIds.Exists(DispatchSettings.IsDispatched)) return false;
+
+        if (entry == null || (entry.def.isGreedDungeon && !GreedDungeon.HasTicket(PlayerManager.Instance.GetCurrentPlayerData(), entry.def.tier)))
             return false;
 
+        if (entry.def.isGreedDungeon)
+        {
+            var session = MultiplayerSession.Instance;
+            int maximumLevel = ProgressionRules.GetQuestTierMaximumLevel(entry.def.tier);
+            foreach (string id in partyIds)
+            {
+                var character = session?.InExpedition == true
+                    ? session.LoadExpeditionCharacter(id)
+                    : CharacterPoolManager.Instance?.Get(id)?.character;
+                if (character == null || character.Level < 1 || character.Level > maximumLevel)
+                    return false;
+            }
+        }
 
         ExpirePendingRescueQuests(entry.def.id);
 
@@ -690,6 +783,7 @@ public class QuestManager : MonoBehaviour
 
 
         BuildRoute(active);
+        EnsureActiveRoute();
 
         foreach (string id in active.partyCharacterIds)
         {
@@ -702,7 +796,8 @@ public class QuestManager : MonoBehaviour
         }
 
 
-        board.Remove(entry);
+        board.RemoveAll(e => e?.def?.id == questId);
+        if (player?.acceptedQuest?.id == questId) player.acceptedQuest = null;
 
 
         OnBoardChanged?.Invoke();
@@ -757,6 +852,7 @@ public class QuestManager : MonoBehaviour
             SharedInventoryUtility.DiscardDefeatedExpedition(
                 playerData,
                 rescueQuest.sourceQuestId);
+            if (playerData?.acceptedQuest?.id == rescueQuest.id) playerData.acceptedQuest = null;
             board.RemoveAt(i);
             expiredQuestCount++;
         }
@@ -786,6 +882,16 @@ public class QuestManager : MonoBehaviour
 
         if (active.routeNodes == null || active.routeNodes.Count == 0)
             BuildRoute(active);
+
+        GreedDungeon.MigratePenalties(active);
+        if (active.expeditionStatuses?.Count > 0 || active.def.stageConditionId != 0)
+            foreach (string id in active.partyCharacterIds)
+            {
+                var manager = GameManager.Instance?.GetAllCharacters().Find(m => m?.character?.ID == id)
+                    ?? CharacterPoolManager.Instance?.Get(id);
+                manager?.character?.UpdateFinalStats();
+                manager?.UpdateCharacterUI();
+            }
     }
 
 
@@ -832,6 +938,12 @@ public class QuestManager : MonoBehaviour
             return null;
         }
 
+        if (active.greed != null && current.type == QuestRouteNodeType.Rest)
+        {
+            current.encounterId = "greed_safe_rest";
+            return GameDataRegistry.Instance.GetQuestEncounter(current.encounterId);
+        }
+
         if (!string.IsNullOrEmpty(current.encounterId))
             return GameDataRegistry.Instance.GetQuestEncounter(current.encounterId);
 
@@ -851,6 +963,30 @@ public class QuestManager : MonoBehaviour
 
         int seed = active.def.seed ^ (current.id * 397) ^ ((int)current.type * 7919);
         System.Random random = new System.Random(seed);
+        if (current.type == QuestRouteNodeType.RandomEncounter &&
+            !candidates.Exists(candidate => candidate != null && candidate.weight > 0 &&
+                ((int)candidate.category < 1 || (int)candidate.category > 3)))
+        {
+            int[] categoryWeights = { 0, 30, 45, 25 };
+            int categoryTotal = 0;
+            for (int categoryIndex = 1; categoryIndex < categoryWeights.Length; categoryIndex++)
+            {
+                if (!candidates.Exists(candidate => candidate != null && candidate.weight > 0 &&
+                    (int)candidate.category == categoryIndex)) categoryWeights[categoryIndex] = 0;
+                categoryTotal += categoryWeights[categoryIndex];
+            }
+            int categoryRoll = random.Next(categoryTotal);
+            int selectedCategory = 1;
+            for (; selectedCategory < categoryWeights.Length; selectedCategory++)
+            {
+                categoryRoll -= categoryWeights[selectedCategory];
+                if (categoryRoll < 0) break;
+            }
+            candidates = candidates.FindAll(candidate => candidate != null && candidate.weight > 0 &&
+                (int)candidate.category == selectedCategory);
+            totalWeight = 0;
+            foreach (var candidate in candidates) totalWeight += candidate.weight;
+        }
         int roll = random.Next(0, totalWeight);
         int currentWeight = 0;
 
@@ -1007,10 +1143,20 @@ public class QuestManager : MonoBehaviour
 
         if (active == null || current == null || current.type == QuestRouteNodeType.Start)
             return false;
+        if (current.cleared) return true;
 
-        AdvanceEncounterEffects(current.id);
         current.cleared = true;
+        if (active.greed == null && current.id == active.conditionSourceNodeId && !active.stageConditionRemoved)
+        {
+            active.stageConditionRemoved = true;
+            EnsureActiveRoute();
+        }
+        if (MultiplayerSession.Instance?.InExpedition != true)
+            PlayerManager.Instance.AdvanceDispatches(active);
+        AdvanceEncounterEffects(current.id);
         OnActiveChanged?.Invoke();
+
+        if (active.greed != null) return true;
 
         if (current.type == QuestRouteNodeType.Boss ||
             current.nextNodeIds == null ||
@@ -1070,6 +1216,7 @@ public class QuestManager : MonoBehaviour
 
     private void BuildRoute(ActiveQuestRuntime runtime)
     {
+        if (runtime?.def?.isGreedDungeon == true) { GreedDungeon.BuildRoute(runtime); return; }
         if (runtime == null || runtime.def == null)
             return;
 
@@ -1182,6 +1329,31 @@ public class QuestManager : MonoBehaviour
 
         runtime.routeNodes.Add(boss);
         ConnectRouteLayers(previousLayer, new List<QuestRouteNode> { boss }, random);
+        var condition = GameDataRegistry.Instance?.GetStatusEffect(runtime.def.stageConditionId);
+        runtime.conditionSourceNodeId = -1;
+        if (!string.IsNullOrEmpty(condition?.removalNodeName))
+        {
+            var sourceNodes = runtime.routeNodes.FindAll(n => n.depth >= 2 &&
+                n.depth <= Mathf.Max(2, encounterDepth / 2) && n.type != QuestRouteNodeType.Rest);
+            if (sourceNodes.Count > 0)
+            {
+                var source = sourceNodes[random.Next(sourceNodes.Count)];
+                source.type = QuestRouteNodeType.Battle;
+                runtime.conditionSourceNodeId = source.id;
+            }
+        }
+        if (condition != null && condition.eliteNodeEliteCount > 0 &&
+            !runtime.routeNodes.Exists(n => n.type == QuestRouteNodeType.Elite))
+        {
+            var battles = runtime.routeNodes.FindAll(n => n.type == QuestRouteNodeType.Battle);
+            if (battles.Count > 0) battles[random.Next(battles.Count)].type = QuestRouteNodeType.Elite;
+        }
+        var merchantRandom = new System.Random(runtime.def.seed ^ 0x4D455243);
+        var merchantNodes = runtime.routeNodes.FindAll(n => n.type == QuestRouteNodeType.RandomEncounter &&
+            n.depth >= Mathf.CeilToInt(boss.depth * 0.3f) && n.depth <= Mathf.FloorToInt(boss.depth * 0.75f));
+        if (merchantNodes.Count > 0 && merchantRandom.Next(100) < 70 &&
+            GameDataRegistry.Instance?.GetQuestEncounter("wandering_merchant") != null)
+            merchantNodes[merchantRandom.Next(merchantNodes.Count)].encounterId = "wandering_merchant";
         runtime.currentRouteNodeId = start.id;
         runtime.stageNodeIndex = 0;
     }
@@ -1303,6 +1475,9 @@ public class QuestManager : MonoBehaviour
         if (entry.status ==
             QuestStatus.Board)
         {
+            int limit = PlayerManager.Instance.GetCurrentPlayerData()?.QuestReservationLimit ?? 3;
+            if (board.FindAll(item => item != null && item.status == QuestStatus.Reserved).Count >= limit)
+                return;
             entry.status =
                 QuestStatus.Reserved;
 
@@ -1331,9 +1506,28 @@ public class QuestManager : MonoBehaviour
         if (active == null)
             return;
 
+        var report = PlayerManager.Instance.GetCurrentPlayerData()?.expeditionReport;
+        if (report != null && !report.finished && report.questId == active.def?.id)
+            report.outcome = "의뢰 완료";
+
 
         ReviveActivePartyMembers();
-        ResolveReward(active.def);
+        QuestReward completedReward = ResolveReward(active.def);
+        if (!rewardClaimed && completedReward != null && !completedReward.goldClaimed &&
+            MultiplayerSession.Instance?.InExpedition != true)
+        {
+            var participants = new List<CharacterData>();
+            if (active.partyCharacterIds != null)
+                foreach (string id in active.partyCharacterIds)
+                {
+                    var manager = GameManager.Instance?.GetAllCharacters().Find(candidate =>
+                        candidate != null && candidate.character?.ID == id)
+                        ?? CharacterPoolManager.Instance?.Get(id);
+                    if (manager?.character != null) participants.Add(manager.character);
+                }
+            completedReward.goldAmount = ProgressionRules.ApplyWealthGoldBonus(
+                completedReward.goldAmount, participants);
+        }
 
         if (active.def != null && active.def.isRescueQuest)
         {
@@ -1411,11 +1605,16 @@ public class QuestManager : MonoBehaviour
             if (character == null)
                 continue;
 
+            if (MultiplayerSession.Instance?.InExpedition != true && active.greed == null)
+                ProgressionRules.GrantMissionBelonging(character, true, false, missionId: active.def.id);
             ReviveCharacter(character);
             RefreshRevivedCharacter(battleCharacter);
 
             if (pooledCharacter != null && pooledCharacter != battleCharacter)
             {
+                pooledCharacter.character.Belonging = character.Belonging;
+                pooledCharacter.character.BelongingRemainder = character.BelongingRemainder;
+                pooledCharacter.character.LastBelongingMissionId = character.LastBelongingMissionId;
                 ReviveCharacter(pooledCharacter.character);
                 RefreshRevivedCharacter(pooledCharacter);
             }
@@ -1543,6 +1742,9 @@ public class QuestManager : MonoBehaviour
             tier = source.tier,
             difficulty = source.difficulty,
             stageKey = source.stageKey,
+            stageConditionId = source.stageConditionId,
+            stageConditionStacks = source.stageConditionStacks,
+            secondaryBossUid = source.secondaryBossUid,
             mapPrefabIndex = source.mapPrefabIndex,
             issuer = source.issuer,
             bossUid = source.bossUid,
@@ -1765,8 +1967,48 @@ public class QuestManager : MonoBehaviour
             $"{rand.Next(100, 999)}";
 
 
+        int conditionId = 0;
+        int secondaryBossUid = 0;
+        var conditionRandom = new System.Random(seed ^ 0x434F4E44);
+        if (conditionRandom.Next(100) < stageConditionChance && stage != null)
+        {
+            var candidateIds = new HashSet<int>(stage.statusEffectIds ?? new List<int>());
+            candidateIds.UnionWith(commonConditionIds ?? new List<int>());
+            var elitePool = GameDataRegistry.Instance.GetMonsterRolesByTypeAndTags(CharacterType.Elite, stage.monsterTags);
+            var bossPool = GameDataRegistry.Instance.GetMonsterRolesByTypeAndTags(CharacterType.Boss, stage.monsterTags);
+            var candidates = new List<StatusEffectDefinitionSO>();
+            foreach (int statusId in candidateIds.OrderBy(value => value))
+            {
+                var status = GameDataRegistry.Instance.GetStatusEffect(statusId);
+                if (status == null || status.durationType != StatusDurationType.Expedition ||
+                    status.effectType != StatusEffectType.ExpeditionModifier) continue;
+                if ((status.eliteNodeEliteCount > 0 || status.bossNodeEliteCount > 0) &&
+                    (recommendedPartySize < 2 || elitePool.Count == 0)) continue;
+                if (status.bossNodeEliteCount > 0 && boss == null) continue;
+                if (status.bossPairs?.Count > 0 && (recommendedPartySize < 2 || boss == null ||
+                    !status.bossPairs.Exists(pair =>
+                        (pair.x == boss.id && bossPool.Exists(role => role.id == pair.y)) ||
+                        (pair.y == boss.id && bossPool.Exists(role => role.id == pair.x))))) continue;
+                candidates.Add(status);
+            }
+            if (candidates.Count > 0)
+            {
+                var selected = candidates[conditionRandom.Next(candidates.Count)];
+                conditionId = selected.id;
+                if (selected.bossPairs?.Count > 0)
+                {
+                    var partners = selected.bossPairs.Select(pair => pair.x == boss.id ? pair.y :
+                        pair.y == boss.id ? pair.x : 0).Where(uid => uid != 0 &&
+                            bossPool.Exists(role => role.id == uid)).Distinct().ToList();
+                    secondaryBossUid = partners[conditionRandom.Next(partners.Count)];
+                }
+            }
+        }
+
         return new QuestDef
         {
+            stageConditionId = conditionId,
+            secondaryBossUid = secondaryBossUid,
             id =
                 id,
 
@@ -1815,6 +2057,28 @@ public class QuestManager : MonoBehaviour
         };
     }
 
+
+    public QuestDef CreateGreedQuest(int tier = 1)
+    {
+        if (!CanAccept() || tier < 1 || tier > 5 || GreedDungeon.Pool(tier).Count == 0 ||
+            GreedDungeon.AvailableStages(tier).Count == 0) return null;
+        var existing = board.Find(e => e.def?.isGreedDungeon == true && e.def.tier == tier);
+        if (existing != null) return existing.def;
+        QuestDef quest = GenerateOneQuest(0);
+        if (quest == null || string.IsNullOrEmpty(quest.stageKey) || quest.enemyPool.Count == 0) return null;
+        quest.isGreedDungeon = true;
+        quest.stageConditionId = 0;
+        quest.secondaryBossUid = 0;
+        quest.bossUid = 0;
+        quest.tier = tier;
+        quest.title = $"탐욕던전 T{tier}";
+        quest.recommendedLevel = (tier - 1) * 10 + 5;
+        quest.recommendedPartySize = 3;
+        quest.difficulty = QuestDifficulty.Normal;
+        quest.reward = new QuestReward { kind = QuestRewardKind.None, rolled = true };
+        board.Add(new QuestBoardEntry { def = quest, status = QuestStatus.Board });
+        return quest;
+    }
 
     private QuestStageDefinitionSO PickStage(System.Random rand)
     {
@@ -2201,6 +2465,13 @@ public class QuestManager : MonoBehaviour
                 maxEquipmentRarity = GetMaximumEquipmentRewardRarity(difficulty)
             };
 
+
+        if (questTier >= 1 && questTier <= 5 && GameDataRegistry.Instance.GetItem(GreedDungeon.GetTicketUid(questTier)) != null &&
+            GreedDungeon.Pool(questTier).Count > 0 && GreedDungeon.AvailableStages(questTier).Count > 0 && rand.Next(100) < 20)
+        {
+            reward.kind = QuestRewardKind.GreedTicket;
+            return reward;
+        }
 
         List<EquipmentDefinitionSO> equipments =
             GameDataRegistry.Instance
@@ -2618,6 +2889,13 @@ public class QuestManager : MonoBehaviour
 
 
         QuestReward reward = quest.reward;
+        if (quest.isGreedDungeon)
+        {
+            reward.kind = QuestRewardKind.None;
+            reward.goldAmount = 0;
+            reward.rolled = true;
+            return reward;
+        }
 
 
         if (reward.goldAmount <= 0)
@@ -2767,13 +3045,15 @@ public class QuestManager : MonoBehaviour
                 {
                     playerData.gold += reward.goldAmount;
                     totalGold += reward.goldAmount;
+                    if (playerData.expeditionReport != null && !playerData.expeditionReport.finished)
+                        playerData.expeditionReport.questGold += reward.goldAmount;
                 }
 
                 reward.goldClaimed = true;
                 changed = true;
             }
 
-            bool hasItemReward =
+            bool hasItemReward = reward.kind == QuestRewardKind.GreedTicket ||
                 (reward.kind == QuestRewardKind.Equipment &&
                  reward.equipmentUids != null &&
                  reward.equipmentUids.Count > 0) ||
@@ -2831,6 +3111,9 @@ public class QuestManager : MonoBehaviour
 
         if (storage == null || GameDataRegistry.Instance == null)
             return false;
+
+        if (reward.kind == QuestRewardKind.GreedTicket)
+            return SharedInventoryUtility.AddItem(storage, GreedDungeon.GetTicketUid(reward.tier), 1);
 
         if (reward.kind == QuestRewardKind.Equipment)
         {

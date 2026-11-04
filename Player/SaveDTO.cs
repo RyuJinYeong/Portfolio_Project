@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 
 [Serializable]
@@ -14,12 +14,25 @@ public class LocalPlayerSaveDTO
 [Serializable]
 public class PlayerSaveDTO
 {
-    public int v = 8;
+    public int v = 10;
     public string profileId;
 
     public string playerName;
     public int level;
     public int gold;
+    public int expeditionGold;
+    public string reservedExpeditionId;
+    public int reservedTravelGold;
+    public int reservedSupplyCost;
+    public int supplies;
+    public QuestDef acceptedQuest;
+    public List<int> learnedEquipmentRecipes = new();
+    public List<InventorySlotData> townShopStock;
+    public List<TownShopBuybackItem> townShopBuyback = new();
+    public List<DispatchData> dispatches = new();
+    public int[] facilityLevels = { 1, 1, 1, 1, 1, 1 };
+    public int facilityGoal = -1;
+    public ExpeditionReportData expeditionReport;
 
     public string currentStage;
 
@@ -58,6 +71,8 @@ public class CharacterSaveDTO
 
     public int personality;
     public int belonging;
+    public float belongingRemainder;
+    public string lastBelongingMissionId;
     public int morale;
 
     public bool isMale;
@@ -77,6 +92,8 @@ public class CharacterSaveDTO
     public int currentHp;
     public int currentStamina;
     public int currentMentality;
+    public int potionTolerance;
+    public List<PotionPoisonData> potionPoisons = new();
 
     public CharacterStats originBaseStats;
     public CharacterSpecialStats originSpecialStats;

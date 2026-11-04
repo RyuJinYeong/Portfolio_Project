@@ -114,6 +114,8 @@ public class SkillButton : MonoBehaviour, IPointerEnterHandler, IPointerExitHand
         TooltipManager.Instance.ShowCounterSuccessChance(
             chance,
             counterSkill.style,
-            pairedAttackQueueData.skill.style);
+            pairedAttackQueueData.skill.style,
+            $"스킬: 지구력 {counterSkill.staminaCost} · 정신력 {counterSkill.mentalCost}\n" +
+            $"접근: {counterUser.combatHandler.GetProtectionReservation(counterSkill, protectedTarget, queueIndex)} (공격 묶음당 1회)");
     }
 }

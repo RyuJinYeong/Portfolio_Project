@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.Linq;
 using TMPro;
 using UnityEngine;
@@ -662,7 +662,6 @@ public class CharacterUIHandler : MonoBehaviour
         activeStatusIcons.Clear();
 
         if (characterManager == null || characterManager.character == null ||
-            characterManager.character.StatusEffects == null ||
             statusEffectIconPrefab == null || statusEffectIconParent == null)
         {
             if (statusEffectPanel != null)
@@ -671,7 +670,8 @@ public class CharacterUIHandler : MonoBehaviour
             return;
         }
 
-        foreach (StatusEffectRuntimeData runtime in characterManager.character.StatusEffects)
+        foreach (StatusEffectRuntimeData runtime in (characterManager.character.StatusEffects ?? new())
+            .Concat(StatusEffectProcessor.GetExpeditionStatuses(characterManager.character)))
         {
             if (runtime == null || runtime.stack <= 0)
                 continue;
@@ -705,7 +705,18 @@ public class CharacterUIHandler : MonoBehaviour
                 iconInstance.GetComponent<IconTooltipHandler>();
 
             if (tooltip != null)
+            {
                 tooltip.tooltipDescription = BuildStatusEffectTooltip(definition, runtime.stack);
+                if (definition.effectType == StatusEffectType.Poison)
+                {
+                    int poisonStack = StatusEffectProcessor.GetPoisonStack(characterManager.character);
+                    if (poisonStack > 0)
+                        tooltip.tooltipDescription += $"\n중독 수치 {poisonStack}: 현재 체력의 {(long)poisonStack * 2}% 피해 · 피해 후 1 감소";
+                    foreach (var poison in characterManager.character.PotionPoisons ?? new List<PotionPoisonData>())
+                        if (poison != null && poison.stack <= 0 && poison.rounds > 0)
+                            tooltip.tooltipDescription += $"\n기존 포션 중독 피해 {poison.damage} · 남은 {poison.rounds}회";
+                }
+            }
 
             activeStatusIcons.Add(iconInstance);
         }
@@ -733,6 +744,9 @@ public class CharacterUIHandler : MonoBehaviour
                 _ => "상태이상 효과가 적용 중입니다."
             };
         }
+
+        if (definition.durationType == StatusDurationType.Expedition)
+            return $"<b>{definition.statusName}</b>\n{StatusEffectProcessor.ExpeditionEffectText(definition, stack)}\n{description}\n현재 중첩: {stack} · 원정 종료까지 지속";
 
         string countLabel = definition is BuffDefinitionSO ? "남은 피격 횟수" : "현재 중첩";
         return $"<b>{definition.statusName}</b>\n{description}\n{countLabel}: {stack}";

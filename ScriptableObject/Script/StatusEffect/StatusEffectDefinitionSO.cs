@@ -39,4 +39,22 @@ public class StatusEffectDefinitionSO : ScriptableObject
     [Header("Status Apply Power")]
     [Tooltip("공격자가 이 상태이상을 부여할 때 사용하는 능력치 공식")]
     public List<StatusStatWeightData> attackerStatWeights = new();
+
+    [Header("Expedition Modifier")]
+    public bool expeditionTargetsEnemies;
+    public bool expeditionTargetsBothSides;
+    public CharacterStats expeditionFlatStats = new();
+    public CharacterStats expeditionPercentStats = new();
+    public int hpRecoveryPercentPerStack;
+    public int potionEffectPercentPerStack;
+    public string expeditionEffectFormat;
+    public int[] greedChoiceStacks = new int[3];
+
+    [Header("Quest Condition")]
+    [Range(0, 100)] public int mapDetectionReductionPercent;
+    public string removalNodeName;
+    [Range(0, 2)] public int eliteNodeEliteCount;
+    [Range(0, 1)] public int bossNodeEliteCount;
+    [Tooltip("쌍두 군림에서 허용하는 보스 UID 쌍. 같은 종류 두 마리도 지정 가능")]
+    public List<Vector2Int> bossPairs = new();
 }

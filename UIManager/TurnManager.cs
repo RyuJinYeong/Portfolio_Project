@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
@@ -129,6 +129,7 @@ public class TurnManager : MonoBehaviour
             {
                 character.combatHandler.isDefenseCharacter = false;
                 character.combatHandler.isDefenseTarget = false;
+                character.combatHandler.ResetAIHistory();
             }
 
             character.battlePresentationHandler?.SetDeadState(
@@ -299,6 +300,9 @@ public class TurnManager : MonoBehaviour
             else
             {
                 TryAssignMonsterDefense();
+                foreach (CharacterManager monster in allCharacters)
+                    if (monster != null && monster.character != null && monster.character.IsAlive && !monster.character.IsMine)
+                        monster.combatHandler?.ChooseAICounters();
                 UIManager.Instance.turnEndButton.gameObject.SetActive(false);
                 UIManager.Instance.counterTurnEndButton.gameObject.SetActive(false);
 
@@ -367,17 +371,17 @@ public class TurnManager : MonoBehaviour
                     continue;
 
                 SkillDefinitionSO counterSkill = protector.combatHandler
-                    .GetAutomaticCounterSkillForProtection(incomingAttack.skill, target);
+                    .GetAutomaticCounterSkillForProtection(
+                        incomingAttack.isConcealed && incomingAttack.revealLevel != RevealLevel.Full ? null : incomingAttack.skill, target);
 
                 if (counterSkill == null)
                     continue;
 
-                int score = protector.combatHandler.GetCounterSuccessChancePreview(
-                    incomingAttack.skill,
-                    currentCharacter,
-                    target,
-                    counterSkill,
-                    incomingAttack.revealLevel);
+                float utility = protector.combatHandler.GetAICounterUtility(incomingAttack, counterSkill, target);
+                utility -= protector.combatHandler.GetProtectionSelectionCost(target) *
+                    (protector.character.personality == Personality.Aggressive ? 7f : 4f);
+                if (float.IsNegativeInfinity(utility)) continue;
+                int score = Mathf.RoundToInt(utility);
 
                 if (target.character.Type == CharacterType.Boss)
                     score += 20;
@@ -611,6 +615,19 @@ public class TurnManager : MonoBehaviour
         if (battleEnded)
             yield break;
 
+        if (currentCharacter != null && currentCharacter.character.IsAlive &&
+            currentCharacter.character.CurrentHp > 0 &&
+            currentCharacter.character.HasTraitFlag(TraitSpecialFlag.Regeneration) &&
+            MultiplayerSession.Instance?.IsBattleReplica != true)
+        {
+            CharacterData regenerating = currentCharacter.character;
+            int healing = Mathf.CeilToInt(regenerating.FinalStats.MaxHp * 0.02f);
+            healing = healing * StatusEffectProcessor.ExpeditionRecoveryPercent(regenerating, false, true) / 100;
+            regenerating.CurrentHp = Mathf.Min(regenerating.FinalStats.MaxHp,
+                regenerating.CurrentHp + healing);
+            currentCharacter.UpdateCharacterUI();
+        }
+
         // 스킬 및 대응 스킬 적용이 끝난 뒤 승리/패배 조건 체크
         if (!CheckBattleEnd())
             StartNextTurn();
@@ -673,6 +690,17 @@ public class TurnManager : MonoBehaviour
         int grantedExperience = ProgressionRules.SettleVictoryExperience(allCharacters);
         int droppedGold = ProgressionRules.SettleVictoryGold(allCharacters);
         List<InventorySlotData> droppedLoot = ProgressionRules.RollVictoryLoot(allCharacters);
+        if (GreedDungeon.IsActive)
+        {
+            QuestManager.Instance.active.greed.pendingLoot = droppedLoot.ToList();
+            QuestManager.Instance.CompleteCurrentRouteNode();
+            if (!PlayerManager.Instance.SaveGreedProgress(allCharacters.Where(m => m?.character?.IsMine == true)
+                .Select(m => m.character).ToList()))
+            {
+                UIManager.Instance?.greedDungeonPanel?.Open();
+                return;
+            }
+        }
         Debug.Log($"승리! 파티 경험치 총 지급량: {grantedExperience}");
 
         if (droppedGold > 0)
@@ -714,6 +742,7 @@ public class TurnManager : MonoBehaviour
         {
             List<InventorySlotData> overflowLoot = CollectLootWithoutPanel(droppedLoot);
             DiscardUncollectedRuntimeLoot(overflowLoot);
+            if (GreedDungeon.IsActive) QuestManager.Instance.active.greed.pendingLoot.Clear();
             SharedInventoryUtility.SaveChanges();
             completeNodeAndOfferGrowth();
         }
@@ -772,8 +801,11 @@ public class TurnManager : MonoBehaviour
             MultiplayerSession.Instance.FinishSharedBattle(false);
             return;
         }
+        if (GreedDungeon.IsActive) { GreedDungeon.FinishSolo(true); return; }
         RegisterExpeditionDefeat();
         Debug.Log("패배!");
+        var report = PlayerManager.Instance.GetCurrentPlayerData()?.expeditionReport;
+        if (report != null && !report.finished) report.outcome = "전멸 후 귀환 · 잃어버린 물품은 구출 의뢰로 회수";
 
         bool opened = UIManager.Instance != null &&
             UIManager.Instance.OpenBattleDefeat(ReturnToTownAfterDefeat);
@@ -795,8 +827,11 @@ public class TurnManager : MonoBehaviour
         battleEnded = true;
         _stageStarted = false;
         StopBattleActions();
+        if (GreedDungeon.IsActive) { GreedDungeon.FinishSolo(true); return; }
         RegisterExpeditionDefeat();
         QuestManager.Instance.AbandonActive();
+        var report = PlayerManager.Instance.GetCurrentPlayerData()?.expeditionReport;
+        if (report != null && !report.finished) report.outcome = "원정 포기 · 잃어버린 물품은 구출 의뢰로 회수";
         GameManager.Instance?.ReturnToTownAfterQuestAbandon();
     }
 
@@ -930,6 +965,8 @@ public class TurnManager : MonoBehaviour
         }
 
         playerData.currentStage = "Town";
+        playerData.townShopStock = null;
+        playerData.townShopBuyback?.Clear();
 
         questManager.IssueRescueQuest(
             failedExpedition.def,
@@ -974,6 +1011,7 @@ public class TurnManager : MonoBehaviour
 
     private void ClearDefenseSelection()
     {
+        ClearCounterSkillQueues();
         defenseCharacter = null;
         defenseTarget = null;
 
@@ -983,6 +1021,8 @@ public class TurnManager : MonoBehaviour
             {
                 if (character != null && character.combatHandler != null)
                 {
+                    character.combatHandler.reservedProtectionStamina = 0;
+                    character.combatHandler.protectionApproachUsed = false;
                     character.combatHandler.isDefenseCharacter = false;
                     character.combatHandler.isDefenseTarget = false;
                     character.UpdateCharacterUI();
@@ -990,7 +1030,6 @@ public class TurnManager : MonoBehaviour
             }
         }
 
-        ClearCounterSkillQueues();
     }
 
     private void ClearCounterSkillQueues()
@@ -1003,7 +1042,7 @@ public class TurnManager : MonoBehaviour
             if (character == null || character.combatHandler == null)
                 continue;
 
-            character.combatHandler.GetCounterSkillQueue().Clear();
+            character.combatHandler.ClearCounterQueue();
             character.characterUIHandler?.ClearCounterSkillQueueUI();
         }
     }

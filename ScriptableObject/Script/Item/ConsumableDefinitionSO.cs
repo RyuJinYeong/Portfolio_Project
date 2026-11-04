@@ -1,4 +1,4 @@
-using UnityEngine;
+﻿using UnityEngine;
 
 public enum ConsumableType
 {
@@ -8,7 +8,10 @@ public enum ConsumableType
     RecoverMentality,
     LearnSkill,
     GainTrait,
-    MonsterEssence
+    MonsterEssence,
+    Potion,
+    LearnEquipmentRecipe,
+    GreedTicket
 }
 
 [CreateAssetMenu(menuName = "GameData/Item/Consumable")]
@@ -16,12 +19,16 @@ public class ConsumableDefinitionSO : ItemDefinitionSO
 {
     public ConsumableType consumableType;
 
+    public bool isRecoveryPotion;
+    [Min(1)] public int potionToleranceGain = 10;
+
     public int hpAmount;
     public int staminaAmount;
     public int mentalityAmount;
 
     public int skillUid;
     public int traitId;
+    public EquipmentDefinitionSO recipeEquipment;
 
     [Header("Monster Essence Trait Weights")]
     [Min(0)] public int traitWeightF = 64;

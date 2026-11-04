@@ -60,16 +60,29 @@ public class SpawnPointManager : MonoBehaviour
         return spawnPoints.ToArray();
     }
 
+    public Transform GetFormationSpawnPoint(bool ally, bool front, int lane)
+    {
+        var points = ally ? (front ? allyFrontRowSpawnPoints : allyBackRowSpawnPoints)
+            : (front ? enemyFrontRowSpawnPoints : enemyBackRowSpawnPoints);
+        return points != null && lane >= 0 && lane < points.Length ? points[lane] : null;
+    }
+
+    public int GetFormationLane(Transform point)
+    {
+        foreach (var row in new[] { allyFrontRowSpawnPoints, allyBackRowSpawnPoints, enemyFrontRowSpawnPoints, enemyBackRowSpawnPoints })
+        {
+            int index = row == null ? -1 : System.Array.IndexOf(row, point);
+            if (index >= 0) return index;
+        }
+        return -1;
+    }
+
     private List<int> GetPositions(int count)
     {
-        switch (count)
-        {
-            case 1: return new List<int> { 2 };
-            case 2: return new List<int> { 1, 3 };
-            case 3: return new List<int> { 0, 2, 4 };
-            case 4: return new List<int> { 0, 1, 3, 4 };
-            case 5: return new List<int> { 0, 1, 2, 3, 4 };
-            default: return new List<int>();
-        }
+        var positions = new List<int>();
+        for (int i = 0; i < count && i < FormationUtility.LaneCount; i++)
+            positions.Add(FormationUtility.DefaultLaneOrder[i]);
+        positions.Sort();
+        return positions;
     }
 }

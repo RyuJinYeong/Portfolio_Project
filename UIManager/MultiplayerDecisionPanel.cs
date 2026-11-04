@@ -10,6 +10,7 @@ public class MultiplayerDecisionPanel : MonoBehaviour
     public TMP_Text status;
     public Transform rows;
     public GameObject rowTemplate;
+    public GameObject encounterRowTemplate;
     public Button leaveButton;
     public Color[] playerColors;
     public AudioSource diceAudio;
@@ -48,6 +49,7 @@ public class MultiplayerDecisionPanel : MonoBehaviour
 
     private void Refresh()
     {
+        UIManager.Instance?.greedDungeonPanel?.gameObject.SetActive(false);
         var expedition = session.Expedition;
         if (panel != null)
             panel.SetActive(false);
@@ -76,6 +78,20 @@ public class MultiplayerDecisionPanel : MonoBehaviour
             return;
         }
 
+        if (decision.kind == "greedGate")
+        {
+            CloseSharedLoot();
+            UIManager.Instance.questNodeMapPanel?.Close();
+            var greed = UIManager.Instance.greedDungeonPanel;
+            if (greed != null)
+            {
+                greed.OpenShared(expedition);
+                for (int i = 0; i < greed.choiceVoters.Length; i++)
+                    BuildVoters(greed.choiceVoters[i], expedition, decision, i.ToString(), false);
+            }
+            return;
+        }
+
         CloseSharedLoot();
         if (decision.kind == "route")
             ShowRouteDecision(expedition, decision);
@@ -100,17 +116,22 @@ public class MultiplayerDecisionPanel : MonoBehaviour
         dialog.ShowSharedDecision(decision.title, expedition.text);
         foreach (var option in decision.options)
         {
-            GameObject row = Instantiate(rowTemplate, dialog.SharedChoiceContainer);
+            GameObject row = Instantiate(encounterRowTemplate, dialog.SharedChoiceContainer);
             row.SetActive(true);
             spawnedRows.Add(row);
             Button choose = row.transform.Find("Choice")?.GetComponent<Button>();
             if (choose == null)
                 continue;
             choose.GetComponentInChildren<TMP_Text>().text = option.label;
-            choose.interactable = !decision.rolling && decision.winner == null &&
+            choose.interactable = !option.disabled && !decision.rolling && decision.winner == null &&
                 (decision.ownerId == null || decision.ownerId == session.LocalProfileId);
             string optionId = option.id;
-            choose.onClick.AddListener(() => session.ChooseExpeditionOption(optionId));
+            if (decision.kind == "merchant" && optionId == "browse")
+            {
+                choose.interactable &= !decision.ballots.Exists(b => b.ownerId == session.LocalProfileId && b.optionId == "leave");
+                choose.onClick.AddListener(() => UIManager.Instance?.wanderingShopPanel?.Open());
+            }
+            else choose.onClick.AddListener(() => session.ChooseExpeditionOption(optionId));
             BuildVoters(row.transform.Find("Voters"), expedition, decision, option.id, false);
         }
     }
@@ -254,6 +275,7 @@ public class MultiplayerDecisionPanel : MonoBehaviour
             Button roll = badge.Find("Roll")?.GetComponent<Button>();
             if (roll != null)
             {
+                roll.onClick.RemoveAllListeners();
                 roll.interactable = ballot.ownerId == session.LocalProfileId && decision.rolling &&
                     decision.winner == null && ballot.eligible && ballot.roll == 0;
                 string characterId = ballot.characterId;
@@ -262,7 +284,7 @@ public class MultiplayerDecisionPanel : MonoBehaviour
             TMP_Text value = badge.Find("Value")?.GetComponent<TMP_Text>();
             if (value != null)
                 value.text = ballot.roll > 0 ? ballot.roll.ToString() :
-                    ballot.previousRoll > 0 ? $"{ballot.previousRoll}→?" : "—";
+                    ballot.previousRoll > 0 ? $"{ballot.previousRoll}→?" : "";
             index++;
         }
     }

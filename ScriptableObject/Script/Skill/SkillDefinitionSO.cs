@@ -16,6 +16,9 @@ public class SkillDefinitionSO : ScriptableObject
     [Header("Presentation")]
     public ScriptableObject_AnimComposer composer;
     public List<ScriptableObject_AnimComposer> followUpComposers = new();
+    public ScriptableObject_AnimComposer oneHandComposer;
+    public ScriptableObject_AnimComposer twoHandComposer;
+    public ScriptableObject_AnimComposer offHandComposer;
     [Tooltip("Auto는 스킬 계열과 공격 속성으로 충돌음을 정합니다. 몬스터나 예외 스킬만 직접 지정합니다.")]
     public SkillImpactSoundCategory impactSoundCategory = SkillImpactSoundCategory.Auto;
 

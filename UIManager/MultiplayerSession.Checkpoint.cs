@@ -43,6 +43,16 @@ public partial class MultiplayerSession
             return;
         }
         resumeCheckpoint = JsonConvert.DeserializeObject<ExpeditionState>(JsonConvert.SerializeObject(saved));
+        var formation = new PlayerData();
+        foreach (var slot in resumeCheckpoint.party)
+            formation.SetPosition(slot.character.id, slot.isFront, slot.formationLane);
+        formation.NormalizeFormation(resumeCheckpoint.party.Select(slot => slot.character.id).ToList());
+        foreach (var slot in resumeCheckpoint.party)
+        {
+            var position = formation.positions.Find(p => p.characterId == slot.character.id);
+            slot.isFront = position.isFront;
+            slot.formationLane = position.formationLane;
+        }
         pendingQuest = resumeCheckpoint.runtime.def;
         serverFormation.quest = resumeCheckpoint.runtime.def;
         serverFormation.slots = resumeCheckpoint.party;
@@ -55,6 +65,7 @@ public partial class MultiplayerSession
     {
         if (!Editable || InExpedition || PlayerManager.Instance.SharedCheckpoint?.settlementPrepared == true) return;
         var saved = PlayerManager.Instance.SharedCheckpoint;
+        if (saved?.runtime?.greed != null) { AbandonSavedGreed(saved); return; }
         if (saved?.friendly != null)
         {
             beforeExpedition = SaveMapper.ToDto(PlayerManager.Instance.GetCurrentPlayerData());
@@ -67,18 +78,33 @@ public partial class MultiplayerSession
             return;
         }
         if (PlayerManager.Instance.SaveSharedCheckpoint(null))
-            Status = "보관된 원정을 포기했습니다. 용병을 다시 편성할 수 있습니다.";
+            Status = "보관된 원정을 포기하고 반입 여비를 금고로 돌려받았습니다. 용병을 다시 편성할 수 있습니다.";
         RefreshControls();
     }
 
     private void SaveExpeditionProgress(ExpeditionState state)
     {
         if (PlayerManager.Instance.HasSharedReceipt(state.id) ||
-            (state.friendly == null && state.phase != ExpeditionPhase.Map && state.phase != ExpeditionPhase.Result)) return;
-        if (!PlayerManager.Instance.SaveSharedCheckpoint(state))
+            (state.friendly == null && state.phase != ExpeditionPhase.Map && state.phase != ExpeditionPhase.Result &&
+             !(state.phase == ExpeditionPhase.Encounter && state.decision?.kind == "merchant"))) return;
+        if ((state.friendly == null && !PlayerManager.Instance.AdvanceDispatches(state.runtime, true)) ||
+            !PlayerManager.Instance.SaveSharedCheckpoint(state))
         {
             Status = "공동 원정 진행 상태를 저장하지 못했습니다.";
             SendExpeditionCommand("reject");
+        }
+        else if (state.friendly == null && beforeExpedition != null)
+        {
+            if (beforeExpedition.reservedExpeditionId != state.id)
+            {
+                state.travelGold.TryGetValue(LocalProfileId, out int travel);
+                state.supplyCosts.TryGetValue(LocalProfileId, out int supplyCost);
+                beforeExpedition.gold -= travel + supplyCost;
+                beforeExpedition.reservedTravelGold = travel;
+                beforeExpedition.reservedSupplyCost = supplyCost;
+                beforeExpedition.reservedExpeditionId = state.id;
+            }
+            if (state.supplies.TryGetValue(LocalProfileId, out int supply)) beforeExpedition.supplies = supply;
         }
     }
 

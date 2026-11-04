@@ -93,6 +93,11 @@ public static class SkillCounterCalculator
             ? counterUser.FinalSpecialStats.DefenseSkillSuccessRateBonus
             : 0;
 
+        if (counterUser.FinalStats != null && counterUser.FinalStats.MaxHp > 0 &&
+            counterUser.CurrentHp <= counterUser.FinalStats.MaxHp * 0.5f &&
+            counterUser.HasTraitFlag(TraitSpecialFlag.Flustered))
+            bonusPercent -= 15;
+
         if (counterSkill.counterActionType == CounterActionType.Break)
             bonusPercent = Mathf.Min(0, bonusPercent);
 
@@ -131,27 +136,6 @@ public static class SkillCounterCalculator
 
             default:
                 return false;
-        }
-    }
-
-    private static float GetGreatSuccessRatio(CounterActionType actionType)
-    {
-        switch (actionType)
-        {
-            case CounterActionType.Guard:
-                return 0.20f;
-
-            case CounterActionType.Evade:
-                return 0.20f;
-
-            case CounterActionType.Parry:
-                return 0.15f;
-
-            case CounterActionType.Break:
-                return 0.15f;
-
-            default:
-                return 0f;
         }
     }
 

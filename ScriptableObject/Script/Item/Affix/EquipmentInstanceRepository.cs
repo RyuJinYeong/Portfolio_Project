@@ -28,7 +28,8 @@ public static class EquipmentInstanceRepository
             return runtimeEquipment;
         }
 
-        return null;
+        return playerData?.townShopBuyback?.Find(entry =>
+            entry?.slot?.count > 0 && entry.equipment?.instanceId == instanceId)?.equipment;
     }
 
     public static void AddToPlayer(GeneratedEquipmentData equipment)

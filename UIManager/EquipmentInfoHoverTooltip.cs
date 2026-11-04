@@ -7,16 +7,19 @@ public class EquipmentInfoHoverTooltip : MonoBehaviour,
 {
     private string statKeyword;
     private TraitDefinitionSO trait;
+    private TraitRuntimeData runtime;
 
     public void BindStat(string keyword)
     {
         statKeyword = keyword;
         trait = null;
+        runtime = null;
     }
 
-    public void BindTrait(TraitDefinitionSO traitDefinition)
+    public void BindTrait(TraitDefinitionSO traitDefinition, TraitRuntimeData traitRuntime = null)
     {
         trait = traitDefinition;
+        runtime = traitRuntime;
         statKeyword = null;
     }
 
@@ -26,7 +29,7 @@ public class EquipmentInfoHoverTooltip : MonoBehaviour,
             return;
 
         if (trait != null)
-            TooltipManager.Instance.ShowTraitTooltip(trait, Input.mousePosition);
+            TooltipManager.Instance.ShowTraitTooltip(trait, runtime, Input.mousePosition);
         else if (!string.IsNullOrWhiteSpace(statKeyword))
             TooltipManager.Instance.ShowKeywordTooltip(statKeyword, Input.mousePosition);
     }

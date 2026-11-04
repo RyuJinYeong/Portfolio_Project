@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Jorjouto.AnimComposerSystem;
 using UnityEngine;
 
 [CreateAssetMenu(menuName = "GameData/Monster Base")]
@@ -12,6 +13,8 @@ public class MonsterBaseSO : ScriptableObject
 
     [Header("Visual")]
     public GameObject modelPrefab;
+    public ScriptableObject_AnimComposer guardComposer;
+    public ScriptableObject_AnimComposer evadeComposer;
 
     [Header("Stage Tags")]
     public List<string> tags = new();

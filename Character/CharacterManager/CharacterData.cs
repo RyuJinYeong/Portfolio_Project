@@ -337,6 +337,10 @@ public class CharacterSpecialStats
 
     [Header("유틸")]
     public int MapDetectionRange;
+    [Tooltip("전투 드롭 및 의뢰 완수 골드 획득률. 20이면 +20%, 음수는 감소. 출전 단원별 합산")]
+    public int GoldAcquisitionRateBonus;
+    [Tooltip("몬스터 장비 및 재료 드롭률. 20이면 기본 확률의 +20%, 음수는 감소. 출전 단원별 합산")]
+    public int ItemDropRateBonus;
 
     [Header("전투 지속")]
     public int KillHpRecovery;
@@ -376,6 +380,8 @@ public class CharacterSpecialStats
             MonsterSpecialization = a.MonsterSpecialization + b.MonsterSpecialization,
 
             MapDetectionRange = a.MapDetectionRange + b.MapDetectionRange,
+            GoldAcquisitionRateBonus = a.GoldAcquisitionRateBonus + b.GoldAcquisitionRateBonus,
+            ItemDropRateBonus = a.ItemDropRateBonus + b.ItemDropRateBonus,
 
             KillHpRecovery = a.KillHpRecovery + b.KillHpRecovery,
             KillStaminaRecovery = a.KillStaminaRecovery + b.KillStaminaRecovery,
@@ -412,6 +418,8 @@ public class CharacterSpecialStats
             MonsterSpecialization = MonsterSpecialization * (Mathf.Max(0, shift) + 1),
 
             MapDetectionRange = MapDetectionRange * multiplier,
+            GoldAcquisitionRateBonus = GoldAcquisitionRateBonus * multiplier,
+            ItemDropRateBonus = ItemDropRateBonus * multiplier,
 
             KillHpRecovery = KillHpRecovery * multiplier,
             KillStaminaRecovery = KillStaminaRecovery * multiplier,
@@ -446,6 +454,8 @@ public class CharacterSpecialStats
             MonsterSpecialization = MonsterSpecialization,
 
             MapDetectionRange = MapDetectionRange,
+            GoldAcquisitionRateBonus = GoldAcquisitionRateBonus,
+            ItemDropRateBonus = ItemDropRateBonus,
 
             KillHpRecovery = KillHpRecovery,
             KillStaminaRecovery = KillStaminaRecovery,
@@ -499,6 +509,8 @@ public class CharacterData
     public int monsterRoleId;
 
     public Personality personality = Personality.Simple; // 성향
+    public float BelongingRemainder { get; set; }
+    public string LastBelongingMissionId { get; set; }
     public int Belonging { get; set; } // 소속감
     public int Morale { get; set; } // 사기
 
@@ -577,6 +589,8 @@ public class CharacterData
     public int CurrentHp { get; set; }
     public int CurrentStamina { get; set; }
     public int CurrentMentality { get; set; }
+    public int PotionTolerance { get; set; }
+    public List<PotionPoisonData> PotionPoisons { get; set; } = new();
 
     
     public void ClampRuntimeResources()
@@ -768,6 +782,10 @@ public class CharacterData
         return Traits.Any(t => t != null && t.traitId == traitId);
     }
 
+    public bool IsSelfPreservationActive =>
+        FinalStats != null && CurrentHp <= FinalStats.MaxHp * 0.5f &&
+        HasTraitFlag(TraitSpecialFlag.SelfPreservation);
+
     public bool HasTraitFlag(TraitSpecialFlag flag)
     {
         foreach (TraitRuntimeData runtime in GetAllTraitRuntimes())
@@ -812,7 +830,9 @@ public class CharacterData
             return true;
         if (HasTraitFlag(TraitSpecialFlag.FearOfBlades) &&
             weapon.weaponType != WeaponType.Mace && weapon.weaponType != WeaponType.Hammer &&
-            weapon.weaponType != WeaponType.Shield && weapon.weaponType != WeaponType.Staff) return false;
+            weapon.weaponType != WeaponType.Shield && weapon.weaponType != WeaponType.Staff &&
+            weapon.weaponType != WeaponType.Bow && weapon.weaponType != WeaponType.Book &&
+            weapon.weaponType != WeaponType.Orb) return false;
 
         if (HasTraitFlag(TraitSpecialFlag.OneArmed) &&
             weapon.weaponTags != null &&
@@ -948,7 +968,7 @@ public class CharacterData
     }
 
     // % 연산을 진행할 특성용 스탯 적용 메서드
-    void ApplyPercentageStats(CharacterStats target, CharacterStats percent)
+    internal static void ApplyPercentageStats(CharacterStats target, CharacterStats percent)
     {
         if (target == null || percent == null)
             return;
@@ -1054,6 +1074,8 @@ public class CharacterData
         FinalStats.MaxStamina = Mathf.Max(1, FinalStats.MaxStamina);
         FinalStats.MaxMentality = Mathf.Max(1, FinalStats.MaxMentality);
 
+        GreedDungeon.ApplyStats(this);
+        StatusEffectProcessor.ApplyExpeditionStats(this);
         UpdateFinalSpecialStats();
 
         ClampRuntimeResources();

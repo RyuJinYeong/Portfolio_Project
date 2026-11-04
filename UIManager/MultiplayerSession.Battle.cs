@@ -26,6 +26,8 @@ public partial class MultiplayerSession
         public bool concealResolved;
         public RevealLevel reveal;
         public bool consumed;
+        public int paidStaminaCost = -1;
+        public int paidMentalCost = -1;
     }
 
     [Serializable]
@@ -37,8 +39,11 @@ public partial class MultiplayerSession
         public List<StatusEffectRuntimeData> effects;
         public CharacterStats temporaryStats;
         public bool isFront;
+        public int formationLane = -1;
         public bool playerTurn;
         public bool extraTurn;
+        public int reservedProtectionStamina;
+        public bool protectionApproachUsed;
         public bool melee;
         public string meleeTarget;
         public List<BattleQueueEntry> attacks;
@@ -166,7 +171,7 @@ public partial class MultiplayerSession
         targetId = entry.target?.character.ID, protectedId = entry.protectedTarget?.character.ID,
         incomingId = entry.incomingSkill != null ? entry.incomingSkill.uid : 0, order = entry.order,
         concealed = entry.isConcealed, concealResolved = entry.concealResolved, reveal = entry.revealLevel,
-        consumed = entry.resourcesConsumed
+        consumed = entry.resourcesConsumed, paidStaminaCost = entry.paidStaminaCost, paidMentalCost = entry.paidMentalCost
     };
 
     private SkillQueueData RestoreBattleQueue(BattleQueueEntry entry)
@@ -176,7 +181,8 @@ public partial class MultiplayerSession
             FindBattleCharacter(entry.targetId), entry.concealed, entry.order, entry.consumed)
         {
             protectedTarget = FindBattleCharacter(entry.protectedId), incomingSkill = registry.GetSkill(entry.incomingId),
-            concealResolved = entry.concealResolved, revealLevel = entry.reveal
+            concealResolved = entry.concealResolved, revealLevel = entry.reveal,
+            paidStaminaCost = entry.paidStaminaCost, paidMentalCost = entry.paidMentalCost
         };
     }
 
@@ -192,7 +198,9 @@ public partial class MultiplayerSession
             {
                 data = SaveMapper.ToDto(cm.character), monsterRoleId = cm.character.monsterRoleId,
                 grantsExperience = cm.character.GrantsExperience, effects = cm.character.StatusEffects,
-                temporaryStats = cm.character.tempStats, isFront = cm.isFront, playerTurn = cm.isPlayerTurn,
+                temporaryStats = cm.character.tempStats, isFront = cm.isFront, formationLane = cm.formationLane, playerTurn = cm.isPlayerTurn,
+                reservedProtectionStamina = cm.combatHandler.reservedProtectionStamina,
+                protectionApproachUsed = cm.combatHandler.protectionApproachUsed,
                 extraTurn = cm.hasExtraTurn, melee = cm.isInMeleeCombat, meleeTarget = cm.meleeTarget?.character.ID,
                 attacks = cm.GetSkillQueue().Select(CaptureBattleQueue).ToList(),
                 counters = cm.combatHandler.GetCounterSkillQueue().Select(CaptureBattleQueue).ToList()
@@ -313,6 +321,7 @@ public partial class MultiplayerSession
             EquipmentManager.UpdateAvailableAttributes(manager.character);
             EquipmentManager.UpdateSkillAvailability(manager.character);
             manager.character.StatusEffects = saved.effects;
+            StatusEffectProcessor.SyncPoisonStatus(manager.character);
             manager.character.tempStats = saved.temporaryStats;
             manager.character.UpdateFinalStats();
             manager.character.CurrentHp = saved.data.currentHp;
@@ -320,8 +329,11 @@ public partial class MultiplayerSession
             manager.character.CurrentMentality = saved.data.currentMentality;
             manager.character.Portrait = portrait;
             manager.isFront = saved.isFront;
+            if (saved.formationLane >= 0) manager.formationLane = saved.formationLane;
             manager.isPlayerTurn = saved.playerTurn;
             manager.hasExtraTurn = saved.extraTurn;
+            manager.combatHandler.reservedProtectionStamina = saved.reservedProtectionStamina;
+            manager.combatHandler.protectionApproachUsed = saved.protectionApproachUsed;
             manager.isInMeleeCombat = saved.melee;
             manager.meleeTarget = FindBattleCharacter(saved.meleeTarget);
             manager.combatHandler.isDefenseCharacter = state.defender == saved.data.id;
@@ -389,7 +401,15 @@ public partial class MultiplayerSession
                 targetingBattleDefender = Battle.defender;
                 ui.characterTargeting.StartDefenseCharacterTargeting(tm.defenseCharacter);
             }
-            if (tm.defenseTarget != null) ui.UpdateCounterSkillPanel(tm.defenseCharacter, tm.defenseTarget);
+            if (tm.defenseTarget != null)
+            {
+                if (targetingBattleDefender != null)
+                {
+                    ui.characterTargeting.StopTargeting();
+                    targetingBattleDefender = null;
+                }
+                ui.UpdateCounterSkillPanel(tm.defenseCharacter, tm.defenseTarget);
+            }
         }
         if (Battle.defender == null) targetingBattleDefender = null;
         if (Battle.phase == SharedBattlePhase.Resolving)
@@ -624,19 +644,32 @@ public partial class MultiplayerSession
         if (!IsSharedBattle || !IsHost) return;
         PublishBattleState(SharedBattlePhase.Finished);
         if (IsFriendlyMatch) { FinishFriendlyBattle(won ? 0 : 1); return; }
-        if (!won) { AbortExpedition("원정대가 전멸했습니다."); return; }
+        if (!won)
+        {
+            if (serverExpedition.runtime?.greed != null) FinishGreedExpedition(true);
+            else AbortExpedition("원정대가 전멸했습니다.");
+            return;
+        }
         var characters = GameManager.Instance.GetAllCharacters();
         int experience = ProgressionRules.SettleVictoryExperience(characters);
         int gold = ProgressionRules.SettleVictoryGold(characters);
         var loot = ProgressionRules.RollVictoryLoot(characters);
         var player = PlayerManager.Instance.GetCurrentPlayerData();
-        player.gold -= gold;
+        player.expeditionGold -= gold;
+        var goldShares = new Dictionary<string, int>();
         for (int i = 0; i < serverExpedition.party.Count; i++)
         {
             string owner = serverExpedition.party[i].ownerId;
-            serverExpedition.battleGold.TryGetValue(owner, out int previous);
-            serverExpedition.battleGold[owner] = previous + gold / serverExpedition.party.Count +
+            goldShares[owner] = goldShares.GetValueOrDefault(owner) + gold / serverExpedition.party.Count +
                 (i < gold % serverExpedition.party.Count ? 1 : 0);
+        }
+        foreach (var share in goldShares)
+        {
+            var participants = serverExpedition.party.Where(slot => slot.ownerId == share.Key)
+                .Select(slot => characters.Find(manager => manager != null && manager.character?.ID == slot.character.id)?.character
+                    ?? SaveMapper.FromDto(slot.character));
+            serverExpedition.battleGold.TryGetValue(share.Key, out int previous);
+            serverExpedition.battleGold[share.Key] = previous + ProgressionRules.ApplyWealthGoldBonus(share.Value, participants);
         }
         foreach (var item in loot)
         {
@@ -645,6 +678,12 @@ public partial class MultiplayerSession
         serverExpedition.pendingLoot.AddRange(loot);
         QuestManager.Instance.CompleteCurrentRouteNode();
         serverExpedition.questCompleted = QuestManager.Instance.active == null;
+        if (serverExpedition.questCompleted && serverExpedition.runtime.def.reward.kind == QuestRewardKind.GreedTicket)
+        {
+            serverExpedition.pendingLoot.Add(new InventorySlotData { itemUid = GreedDungeon.GetTicketUid(serverExpedition.runtime.def.reward.tier), count = 1 });
+            serverExpedition.runtime.def.reward.kind = QuestRewardKind.None;
+            serverExpedition.runtime.def.reward.itemsClaimed = true;
+        }
         CaptureExpeditionCharacters();
         sharedResolution = null;
         serverExpedition.phase = ExpeditionPhase.Result;

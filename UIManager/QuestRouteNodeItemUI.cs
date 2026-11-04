@@ -89,7 +89,16 @@ public class QuestRouteNodeItemUI : MonoBehaviour
         }
 
         if (label != null)
-            label.gameObject.SetActive(false);
+        {
+            bool guardian = QuestManager.Instance?.active?.greed?.guardianNode == routeNode.id;
+            bool greedNode = guardian || routeNode.type == QuestRouteNodeType.GreedChest || routeNode.type == QuestRouteNodeType.GreedGate;
+            var runtime = QuestManager.Instance?.active;
+            bool conditionSource = runtime?.greed == null && runtime?.conditionSourceNodeId == routeNode.id;
+            label.gameObject.SetActive(detected && (greedNode || conditionSource || routeNode.encounterId == "wandering_merchant"));
+            if (routeNode.encounterId == "wandering_merchant") label.text = "상인";
+            if (greedNode) label.text = guardian ? "파수꾼" : routeNode.type == QuestRouteNodeType.GreedChest ? "보물" : "계단";
+            if (conditionSource) label.text = GameDataRegistry.Instance?.GetStatusEffect(runtime.def.stageConditionId)?.removalNodeName ?? "이변 원인";
+        }
 
         if (button != null && button.targetGraphic is Image background)
         {
@@ -107,6 +116,8 @@ public class QuestRouteNodeItemUI : MonoBehaviour
     {
         return type switch
         {
+            QuestRouteNodeType.GreedChest => randomEncounterIcon,
+            QuestRouteNodeType.GreedGate => restIcon,
             QuestRouteNodeType.Start => startIcon,
             QuestRouteNodeType.Elite => eliteIcon,
             QuestRouteNodeType.RandomEncounter => randomEncounterIcon,

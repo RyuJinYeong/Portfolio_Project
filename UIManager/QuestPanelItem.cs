@@ -111,7 +111,7 @@ public class QuestPanelItem : MonoBehaviour
 
 
         string environment =
-            GetEnvironmentText(stage);
+            GetEnvironmentText(def);
 
 
         environmentText.gameObject.SetActive(
@@ -119,7 +119,7 @@ public class QuestPanelItem : MonoBehaviour
 
 
         if (!string.IsNullOrEmpty(environment))
-            environmentText.text = $"특수 환경: {environment}";
+            environmentText.text = $"의뢰 조건: {environment}";
 
 
         rewardText.text =
@@ -136,8 +136,19 @@ public class QuestPanelItem : MonoBehaviour
         ApplyIssuerIcon(def.issuer);
         ApplyDisplayMode();
 
+        var accepted = PlayerManager.Instance.GetCurrentPlayerData()?.acceptedQuest;
+        acceptButton.interactable = QuestManager.Instance.CanAccept() &&
+            (accepted == null || accepted.id == def.id);
+        var acceptLabel = acceptButton.GetComponentInChildren<TMP_Text>(true);
+        if (acceptLabel != null)
+            acceptLabel.text = accepted?.id == def.id ? "파티 편성" : "수락";
+
         // 예약 상태 반영
         ApplyReservedVisual(entry.status == QuestStatus.Reserved);
+        int reservationLimit = PlayerManager.Instance.GetCurrentPlayerData()?.QuestReservationLimit ?? 3;
+        reserveButton.interactable = entry.status == QuestStatus.Reserved ||
+            (entry.status == QuestStatus.Board && QuestManager.Instance.board.FindAll(
+                item => item != null && item.status == QuestStatus.Reserved).Count < reservationLimit);
 
         // 버튼 리스너 갱신
         reserveButton.onClick.RemoveAllListeners();
@@ -345,37 +356,14 @@ public class QuestPanelItem : MonoBehaviour
     }
 
 
-    private string GetEnvironmentText(
-        QuestStageDefinitionSO stage)
+    private string GetEnvironmentText(QuestDef quest)
     {
-        if (stage == null ||
-            stage.statusEffectIds == null ||
-            stage.statusEffectIds.Count == 0 ||
-            GameDataRegistry.Instance == null)
-        {
-            return "";
-        }
-
-
-        List<string> statusNames =
-            new List<string>();
-
-
-        foreach (int statusId in stage.statusEffectIds)
-        {
-            StatusEffectDefinitionSO status =
-                GameDataRegistry.Instance.GetStatusEffect(statusId);
-
-
-            if (status != null &&
-                !string.IsNullOrEmpty(status.statusName))
-            {
-                statusNames.Add(status.statusName);
-            }
-        }
-
-
-        return string.Join(", ", statusNames);
+        if (quest == null || quest.isGreedDungeon) return "";
+        var status = GameDataRegistry.Instance?.GetStatusEffect(quest.stageConditionId);
+        if (status == null) return "";
+        string removal = string.IsNullOrEmpty(status.removalNodeName)
+            ? "원정 내 지속" : $"{status.removalNodeName} 수호 전투 승리 시 해제";
+        return $"{status.statusName}\n{StatusEffectProcessor.ExpeditionEffectText(status, Mathf.Max(1, quest.stageConditionStacks))}\n{removal}";
     }
 
 
@@ -390,6 +378,7 @@ public class QuestPanelItem : MonoBehaviour
 
     public static string GetRewardText(QuestDef quest)
     {
+        if (quest?.isGreedDungeon == true) return "층별 상자 장비 2개 · 몬스터 장비 드롭\n열쇠 1개 소모 · 경험치·정수 없음 · 실패 시 전원 생환, 획득 장비 일부 소실";
         if (quest == null || quest.reward == null)
             return "정보 없음";
 
@@ -417,6 +406,9 @@ public class QuestPanelItem : MonoBehaviour
                 goldText;
         }
 
+
+        if (reward.kind == QuestRewardKind.GreedTicket)
+            return $"탐욕던전 T{reward.tier} 열쇠 1개" + goldText;
 
         if (reward.kind == QuestRewardKind.Skill)
         {
@@ -485,21 +477,6 @@ public class QuestPanelItem : MonoBehaviour
             default:
                 return "장비";
         }
-    }
-
-
-    private string GetIssuerText(QuestIssuer issuer)
-    {
-        return issuer switch
-        {
-            QuestIssuer.HunterGuild => "사냥꾼 길드",
-            QuestIssuer.WarriorGuild => "전사 길드",
-            QuestIssuer.SwordDojo => "기사단",
-            QuestIssuer.MageTower => "마법탑",
-            QuestIssuer.TownCouncil => "모험가 길드",
-            QuestIssuer.ThievesGuild => "도적 길드",
-            _ => issuer.ToString()
-        };
     }
 
 

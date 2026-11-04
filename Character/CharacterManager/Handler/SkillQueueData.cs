@@ -13,6 +13,8 @@ public class SkillQueueData
 
     public int order;
     public bool resourcesConsumed;
+    public int paidStaminaCost = -1;
+    public int paidMentalCost = -1;
 
     // 대응 큐에서 어떤 공격을 자동으로 상대하는지 추적한다.
     public SkillDefinitionSO incomingSkill;

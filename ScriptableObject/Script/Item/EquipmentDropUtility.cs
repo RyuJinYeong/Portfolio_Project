@@ -50,7 +50,15 @@ public static class EquipmentDropUtility
 
     public static List<GeneratedEquipmentData> RollDroppedEquipments(CharacterData character, int dropChancePercent)
     {
+        return RollDroppedEquipments(character, (float)dropChancePercent);
+    }
+
+    public static List<GeneratedEquipmentData> RollDroppedEquipments(CharacterData character, float dropChancePercent)
+    {
         List<GeneratedEquipmentData> result = new List<GeneratedEquipmentData>();
+
+        if (dropChancePercent <= 0f)
+            return result;
 
         List<GeneratedEquipmentData> candidates = GetDroppableEquipments(character);
 
@@ -59,9 +67,9 @@ public static class EquipmentDropUtility
             if (equipment == null)
                 continue;
 
-            int roll = UnityEngine.Random.Range(0, 100);
+            float roll = UnityEngine.Random.Range(0f, 100f);
 
-            if (roll < dropChancePercent)
+            if (dropChancePercent >= 100f || roll < dropChancePercent)
                 result.Add(equipment);
         }
 

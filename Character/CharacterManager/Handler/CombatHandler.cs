@@ -23,6 +23,8 @@ public class CombatHandler : MonoBehaviour
     public bool LastSkillWasCancelled { get; private set; }
     public bool LastProtectionSucceeded { get; private set; }
     public bool LastProtectionAttempted { get; private set; }
+    public int reservedProtectionStamina;
+    public bool protectionApproachUsed;
     private readonly Dictionary<CharacterManager, SkillDefinitionSO> lastSuccessfulCounters = new();
     public IReadOnlyDictionary<CharacterManager, SkillDefinitionSO> LastSuccessfulCounters => lastSuccessfulCounters;
     private SkillQueueData preparedProtectionSkill;
@@ -32,6 +34,20 @@ public class CombatHandler : MonoBehaviour
     private CounterResolveData preparedTargetCounter;
     private bool preparedTargetCounterAttempted;
     private readonly Dictionary<CharacterManager, List<StatusEffectRuntimeData>> statusAttackTargets = new();
+    private readonly Queue<string> recentAIPlans = new();
+    private SkillDefinitionSO observedCounterSkill;
+    private string lastAITargetId;
+
+    private sealed class AIPlan
+    {
+        public CharacterManager target;
+        public List<SkillQueueData> actions = new();
+        public Dictionary<int, float> stacks = new();
+        public float damage;
+        public float score;
+        public int stamina;
+        public int mentality;
+    }
 
     public void Awake()
     {
@@ -272,7 +288,11 @@ public class CombatHandler : MonoBehaviour
     {
         if (MultiplayerSession.Instance != null && MultiplayerSession.Instance.RouteBattleCommand(
             "appendCounter", characterManager, skill, target)) return;
-        if (skill == null || target == null)
+        if (skill == null || target == null ||
+            (characterManager.character.IsSelfPreservationActive &&
+             (target != characterManager ||
+              (TurnManager.Instance != null && TurnManager.Instance.defenseCharacter == characterManager &&
+               TurnManager.Instance.defenseTarget != null && TurnManager.Instance.defenseTarget != characterManager))))
             return;
 
         if (!skill.isCounterSkill)
@@ -290,9 +310,6 @@ public class CombatHandler : MonoBehaviour
             return;
         }
 
-        if (!ConsumeResources(skill, false))
-            return;
-
         int order = counterSkillQueue.Count + 1;
         SkillQueueData data = new SkillQueueData(
             skill,
@@ -302,6 +319,9 @@ public class CombatHandler : MonoBehaviour
             order,
             true);
 
+        data.protectedTarget = TurnManager.Instance?.defenseCharacter == characterManager
+            ? TurnManager.Instance.defenseTarget : target;
+        if (!ConsumeCounterResources(data)) return;
         counterSkillQueue.Add(data);
 
         Debug.Log($"{skill.skillName} 대응 큐 등록");
@@ -321,9 +341,10 @@ public class CombatHandler : MonoBehaviour
         SkillQueueData entry = counterSkillQueue[index];
 
         if (entry.resourcesConsumed)
-            RefundResources(entry.skill, false, 1f);
+            RefundCounterResources(entry);
 
         counterSkillQueue.RemoveAt(index);
+        RefundUnusedProtectionApproach();
 
         RefreshCounterSkillQueueUI(entry.target);
         characterManager.UpdateCharacterUI();
@@ -345,7 +366,7 @@ public class CombatHandler : MonoBehaviour
             return;
 
         if (oldEntry.resourcesConsumed && oldEntry.skill != null)
-            RefundResources(oldEntry.skill, false, 1f);
+            RefundCounterResources(oldEntry);
 
         SkillQueueData replacement = new SkillQueueData(
             null,
@@ -357,6 +378,7 @@ public class CombatHandler : MonoBehaviour
         replacement.protectedTarget = oldEntry.protectedTarget;
         replacement.revealLevel = oldEntry.revealLevel;
         counterSkillQueue[idx] = replacement;
+        RefundUnusedProtectionApproach();
 
         RefreshCounterSkillQueueUI(characterManager);
         characterManager.UpdateCharacterUI();
@@ -384,6 +406,16 @@ public class CombatHandler : MonoBehaviour
             Debug.Log("기본 대응 스킬이 없습니다.");
             return;
         }
+
+        CharacterManager protectedTarget = idx >= 0 && idx < counterSkillQueue.Count
+            ? counterSkillQueue[idx]?.protectedTarget
+            : null;
+        if (protectedTarget == null && TurnManager.Instance != null &&
+            TurnManager.Instance.defenseCharacter == characterManager)
+            protectedTarget = TurnManager.Instance.defenseTarget;
+        if (protectedTarget != null && protectedTarget != characterManager &&
+            characterManager.character.IsSelfPreservationActive)
+            return;
 
         SkillDefinitionSO finalSkill = newSkill != null ? newSkill : defaultCounter;
         bool evadeUnavailable =
@@ -414,18 +446,9 @@ public class CombatHandler : MonoBehaviour
         SkillQueueData oldEntry = counterSkillQueue[idx];
         SkillDefinitionSO oldSkill = oldEntry.skill;
 
-        if (oldEntry.resourcesConsumed)
-            RefundResources(oldSkill, false, 1f);
-
-        bool consumeImmediately = newSkill != null;
-
-        if (consumeImmediately && !ConsumeResources(finalSkill, false))
-        {
-            if (oldEntry.resourcesConsumed)
-                ConsumeResources(oldSkill, false);
-
-            return;
-        }
+        bool wasPaid = oldEntry.resourcesConsumed;
+        RefundCounterResources(oldEntry);
+        bool consumeImmediately = true;
 
         SkillQueueData replacement = new SkillQueueData(
             finalSkill,
@@ -435,8 +458,18 @@ public class CombatHandler : MonoBehaviour
             idx + 1,
             consumeImmediately);
         replacement.incomingSkill = oldEntry.incomingSkill;
-        replacement.protectedTarget = oldEntry.protectedTarget;
+        replacement.protectedTarget = protectedTarget;
         replacement.revealLevel = oldEntry.revealLevel;
+        if (!ConsumeCounterResources(replacement, idx))
+        {
+            if (wasPaid)
+            {
+                characterManager.character.CurrentStamina -= oldEntry.paidStaminaCost >= 0 ? oldEntry.paidStaminaCost : oldSkill?.staminaCost ?? 0;
+                characterManager.character.CurrentMentality -= oldEntry.paidMentalCost >= 0 ? oldEntry.paidMentalCost : oldSkill?.mentalCost ?? 0;
+                oldEntry.resourcesConsumed = true;
+            }
+            return;
+        }
         counterSkillQueue[idx] = replacement;
 
         RefreshCounterSkillQueueUI(characterManager);
@@ -445,6 +478,74 @@ public class CombatHandler : MonoBehaviour
 
         var tm = TurnManager.Instance;
         UIManager.Instance.UpdateCounterSkillPanel(tm.defenseCharacter, tm.defenseTarget);
+    }
+
+    public int GetProtectionSelectionCost(CharacterManager target)
+    {
+        var attacker = TurnManager.Instance?.currentCharacter;
+        if (attacker == null || target == null || target == characterManager) return 0;
+        foreach (var incoming in attacker.GetSkillQueue())
+        {
+            if (incoming == null || incoming.target != target) continue;
+            var counter = GetAutomaticCounterSkill(incoming.isConcealed && incoming.revealLevel != RevealLevel.Full ? null : incoming.skill, target);
+            if (counter != null && !counter.isRangedSkill)
+                return FormationUtility.GetProtectionApproachCost(characterManager, target);
+        }
+        return 0;
+    }
+
+    public int GetProtectionReservation(SkillDefinitionSO replacement = null, CharacterManager target = null, int replacementIndex = -1)
+    {
+        if (protectionApproachUsed) return reservedProtectionStamina;
+        int cost = replacement != null && !replacement.isRangedSkill
+            ? FormationUtility.GetProtectionApproachCost(characterManager, target) : 0;
+        for (int i = 0; i < counterSkillQueue.Count; i++)
+        {
+            var entry = counterSkillQueue[i];
+            if (i == replacementIndex || entry?.skill == null || entry.skill.isRangedSkill) continue;
+            cost = Mathf.Max(cost, FormationUtility.GetProtectionApproachCost(characterManager, entry.protectedTarget));
+        }
+        return cost;
+    }
+
+    private void RefundUnusedProtectionApproach()
+    {
+        int required = GetProtectionReservation();
+        if (required >= reservedProtectionStamina) return;
+        characterManager.character.CurrentStamina += reservedProtectionStamina - required;
+        reservedProtectionStamina = required;
+    }
+
+    private bool ConsumeCounterResources(SkillQueueData entry, int replacementIndex = -1)
+    {
+        if (entry?.skill == null) return false;
+        int stamina = FormationUtility.GetCounterStaminaCost(entry.skill, characterManager, entry.protectedTarget ?? characterManager);
+        int mentality = entry.skill.mentalCost;
+        int approach = GetProtectionReservation(entry.skill, entry.protectedTarget, replacementIndex);
+        int approachDifference = approach - reservedProtectionStamina;
+        if (characterManager.character.CurrentStamina < stamina + approachDifference || characterManager.character.CurrentMentality < mentality) return false;
+        characterManager.character.CurrentStamina -= stamina + approachDifference;
+        reservedProtectionStamina = approach;
+        characterManager.character.CurrentMentality -= mentality;
+        entry.paidStaminaCost = stamina;
+        entry.paidMentalCost = mentality;
+        entry.resourcesConsumed = true;
+        return true;
+    }
+
+    private void RefundCounterResources(SkillQueueData entry)
+    {
+        if (entry == null || !entry.resourcesConsumed) return;
+        characterManager.character.CurrentStamina += entry.paidStaminaCost >= 0 ? entry.paidStaminaCost : entry.skill?.staminaCost ?? 0;
+        characterManager.character.CurrentMentality += entry.paidMentalCost >= 0 ? entry.paidMentalCost : entry.skill?.mentalCost ?? 0;
+        entry.resourcesConsumed = false;
+    }
+
+    public void ClearCounterQueue()
+    {
+        foreach (var entry in counterSkillQueue) RefundCounterResources(entry);
+        counterSkillQueue.Clear();
+        RefundUnusedProtectionApproach();
     }
 
     private bool ConsumeResources(SkillDefinitionSO skill, bool isConcealed)
@@ -541,7 +642,7 @@ public class CombatHandler : MonoBehaviour
 
         if (lastTarget != null)
         {
-            lastTarget.combatHandler.counterSkillQueue.Clear();
+            lastTarget.combatHandler.ClearCounterQueue();
             lastTarget.combatHandler.RefreshCounterSkillQueueUI(lastTarget);
             lastTarget.UpdateCharacterUI();
         }
@@ -651,12 +752,12 @@ public class CombatHandler : MonoBehaviour
             if (MultiplayerSession.Instance?.IsFriendlyMatch == true)
             {
                 if (TurnManager.Instance.CheckBattleEnd()) yield break;
-                if (!characterManager.character.IsAlive)
-                {
-                    CancelRemainingSkills();
-                    onTurnEnd?.Invoke();
-                    yield break;
-                }
+            }
+            if (!characterManager.character.IsAlive)
+            {
+                CancelRemainingSkills();
+                onTurnEnd?.Invoke();
+                yield break;
             }
 
             if (item.target != null)
@@ -680,7 +781,7 @@ public class CombatHandler : MonoBehaviour
         }
 
         skillQueue.Clear();
-        counterSkillQueue.Clear();
+        ClearCounterQueue();
 
         onTurnEnd();
     }
@@ -715,9 +816,10 @@ public class CombatHandler : MonoBehaviour
         SkillQueueData counterEntry = queue[counterIndex];
 
         if (counterEntry.resourcesConsumed && counterEntry.skill != null)
-            counterUser.combatHandler.RefundResources(counterEntry.skill, false, 1f);
+            counterUser.combatHandler.RefundCounterResources(counterEntry);
 
         queue.RemoveAt(counterIndex);
+        counterUser.combatHandler.RefundUnusedProtectionApproach();
         counterUser.combatHandler.RefreshCounterSkillQueueUI(counterUser);
         counterUser.UpdateCharacterUI();
     }
@@ -735,7 +837,9 @@ public class CombatHandler : MonoBehaviour
     {
         if (MultiplayerSession.Instance != null && MultiplayerSession.Instance.RouteBattleCommand(
             "protect", characterManager, target: target)) return;
-        if (!isDefenseCharacter || target == null)
+        if (!isDefenseCharacter || target?.character == null || !target.character.IsAlive ||
+            target.character.IsMine != characterManager.character.IsMine || TurnManager.Instance?.defenseTarget != null ||
+            (target != characterManager && characterManager.character.IsSelfPreservationActive))
             return;
 
         CharacterManager attacker = TurnManager.Instance != null
@@ -751,10 +855,18 @@ public class CombatHandler : MonoBehaviour
             return;
         }
 
+        int refundable = counterSkillQueue.Where(entry => entry != null && entry.resourcesConsumed)
+            .Sum(entry => entry.paidStaminaCost >= 0 ? entry.paidStaminaCost : entry.skill?.staminaCost ?? 0);
+        if (characterManager.character.CurrentStamina + refundable < GetProtectionSelectionCost(target))
+        {
+            Debug.Log("보호 접근에 필요한 지구력이 부족합니다.");
+            return;
+        }
+
         target.combatHandler.isDefenseTarget = true;
         TurnManager.Instance.defenseTarget = target;
 
-        counterSkillQueue.Clear();
+        ClearCounterQueue();
 
         if (attacker != null)
         {
@@ -767,7 +879,7 @@ public class CombatHandler : MonoBehaviour
                 }
 
                 SkillDefinitionSO automaticCounter = GetAutomaticCounterSkill(
-                    incomingAttack.skill,
+                    incomingAttack.isConcealed && incomingAttack.revealLevel != RevealLevel.Full ? null : incomingAttack.skill,
                     incomingAttack.target);
                 SkillQueueData counterData = new SkillQueueData(
                     automaticCounter,
@@ -778,6 +890,7 @@ public class CombatHandler : MonoBehaviour
                 counterData.incomingSkill = incomingAttack.skill;
                 counterData.protectedTarget = incomingAttack.target;
                 counterData.revealLevel = incomingAttack.revealLevel;
+                if (automaticCounter != null && !ConsumeCounterResources(counterData)) counterData.skill = null;
                 counterSkillQueue.Add(counterData);
             }
         }
@@ -1221,7 +1334,8 @@ public class CombatHandler : MonoBehaviour
 
         SkillDefinitionSO counterSkill = counterData.skill;
 
-        if (counterSkill == null || counterUser.character.HasTraitFlag(TraitSpecialFlag.CannotCounter))
+        if (counterSkill == null || counterUser.character.HasTraitFlag(TraitSpecialFlag.CannotCounter) ||
+            (counterUser != protectedTarget && counterUser.character.IsSelfPreservationActive))
         {
             if (refreshQueueUI)
             {
@@ -1232,10 +1346,15 @@ public class CombatHandler : MonoBehaviour
             return null;
         }
 
-        // 자동으로 배정된 기본 대응은 비용을 소모하지 않는다.
-        // 플레이어가 수동으로 교체한 대응은 큐 등록 시 이미 비용을 지불한다.
+        if (!counterData.resourcesConsumed)
+        {
+            counterData.protectedTarget = protectedTarget;
+            if (!counterUser.combatHandler.ConsumeCounterResources(counterData)) return null;
+        }
 
         bool isProtectingOther = counterUser != protectedTarget;
+        if (isProtectingOther && !counterSkill.isRangedSkill)
+            counterUser.combatHandler.protectionApproachUsed = true;
 
         CounterResolveData resolveData = new CounterResolveData
         {
@@ -1246,7 +1365,7 @@ public class CombatHandler : MonoBehaviour
             effectScale = 1f
         };
 
-        if (CanUseCounterAgainst(attackSkill, counterSkill, isProtectingOther) &&
+        if (SkillCounterCalculator.CanUseCounterAgainst(attackSkill, counterSkill, isProtectingOther) &&
             StatusEffectProcessor.ConsumeCancelNextCounterStatus(counterUser.character, counterSkill))
         {
             Debug.Log($"{counterUser.character.Name}의 대응이 상태이상으로 취소됨");
@@ -1260,7 +1379,7 @@ public class CombatHandler : MonoBehaviour
             return resolveData;
         }
 
-        if (!CanUseCounterAgainst(attackSkill, counterSkill, isProtectingOther))
+        if (!SkillCounterCalculator.CanUseCounterAgainst(attackSkill, counterSkill, isProtectingOther))
         {
             Debug.Log($"{counterUser.character.Name}의 {counterSkill.skillName} 대응 불가");
 
@@ -1272,6 +1391,8 @@ public class CombatHandler : MonoBehaviour
 
             return resolveData;
         }
+
+        counterUser.combatHandler.observedCounterSkill = counterSkill;
 
         int chance = counterUser.combatHandler.GetCounterSuccessChancePreview(
             attackSkill,
@@ -1380,6 +1501,9 @@ public class CombatHandler : MonoBehaviour
                         attacker.character,
                         counterUser.character);
 
+                    if (attackSkill.HasAttackEffect(AttackEffectType.Tracking))
+                        resolveData.damageMultiplier = 1f - (1f - resolveData.damageMultiplier) * 0.6f;
+
                     resolveData.skipStatusEffects = true;
                 }
                 else if (counterSkill.counterActionType == CounterActionType.Break)
@@ -1395,7 +1519,8 @@ public class CombatHandler : MonoBehaviour
                         counterUser,
                         counterEffectTarget,
                         counterSkill,
-                        successEffectScale);
+                        successEffectScale * (counterSkill.counterActionType == CounterActionType.Guard &&
+                            attackSkill.HasAttackEffect(AttackEffectType.Crush) ? 0.5f : 1f));
                 }
 
                 Debug.Log(
@@ -1437,6 +1562,7 @@ public class CombatHandler : MonoBehaviour
         if (characterManager == null || characterManager.character == null ||
             attacker == null || attacker.character == null ||
             protectedTarget == null || counterSkill == null ||
+            (protectedTarget != characterManager && characterManager.character.IsSelfPreservationActive) ||
             characterManager.character.HasTraitFlag(TraitSpecialFlag.CannotCounter))
         {
             return 0;
@@ -1461,9 +1587,7 @@ public class CombatHandler : MonoBehaviour
 
         if (!counterSkill.isRangedSkill && isProtectingOther)
         {
-            chance += FormationUtility.GetProtectionFormationBonus(
-                characterManager.isFront ? FormationRow.Front : FormationRow.Back,
-                protectedTarget.isFront ? FormationRow.Front : FormationRow.Back);
+            chance += FormationUtility.GetProtectionFormationBonus(characterManager, protectedTarget);
         }
 
         if (attackSkill != null && revealLevel == RevealLevel.Full)
@@ -1482,6 +1606,10 @@ public class CombatHandler : MonoBehaviour
             characterManager.character,
             counterSkill,
             chance);
+
+        if (counterSkill.counterActionType == CounterActionType.Parry &&
+            attackSkill.HasAttackEffect(AttackEffectType.Feint))
+            chance -= 15;
 
         return Mathf.Clamp(chance, 5, 95);
     }
@@ -1639,7 +1767,7 @@ public class CombatHandler : MonoBehaviour
         if (attackSkill.isRangedSkill)
             return;
 
-        originalTarget.combatHandler.counterSkillQueue.Clear();
+        originalTarget.combatHandler.ClearCounterQueue();
         originalTarget.combatHandler.RefreshCounterSkillQueueUI(originalTarget);
         originalTarget.UpdateCharacterUI();
 
@@ -1683,6 +1811,7 @@ public class CombatHandler : MonoBehaviour
             offHandMultiplier = 0.9f;
 
         int totalFinalDamage = 0;
+        bool receivedMeleePhysicalDamage = false;
 
         foreach (SkillDamageComponentData component in skill.damageComponents)
         {
@@ -1714,6 +1843,8 @@ public class CombatHandler : MonoBehaviour
                     counterDamageMultiplier <= 0f);
 
                 totalFinalDamage += finalDamage;
+                if (finalDamage > 0 && damageType == SkillType.Physical && !skill.isRangedSkill)
+                    receivedMeleePhysicalDamage = true;
 
                 int statusAdditionalDamage = StatusEffectProcessor.ApplyDamageTakenPerHitEffects(target);
                 totalFinalDamage += statusAdditionalDamage;
@@ -1726,6 +1857,38 @@ public class CombatHandler : MonoBehaviour
         }
 
         RegisterSkillRuntimeResult(skill, totalFinalDamage, target);
+
+        if (receivedMeleePhysicalDamage && !skill.isCounterSkill && target != characterManager &&
+            target.character.HasTraitFlag(TraitSpecialFlag.AcidBlood) &&
+            characterManager.character.IsAlive && characterManager.character.CurrentHp > 0 &&
+            UnityEngine.Random.Range(0, 100) < 20)
+        {
+            CharacterData attacker = characterManager.character;
+            int reflectedDamage = attacker.LimitFatalDamage(2);
+            attacker.CurrentHp = Mathf.Max(0, attacker.CurrentHp - reflectedDamage);
+            attacker.IsAlive = attacker.CurrentHp > 0;
+            target.RecoverOnKill(attacker, true);
+            BattlePresentationDirector director = BattlePresentationDirector.Instance;
+            if (reflectedDamage > 0 &&
+                (director == null || !director.TryQueueDamagePopup(reflectedDamage, characterManager.transform.position)))
+                UIManager.Instance?.ShowDamage(reflectedDamage, characterManager.transform.position);
+            characterManager.UpdateCharacterUI();
+        }
+
+        if (receivedMeleePhysicalDamage && !skill.isCounterSkill && target != characterManager &&
+            target.character.HasTraitFlag(TraitSpecialFlag.ToxicBlood) &&
+            characterManager.character.IsAlive && characterManager.character.CurrentHp > 0 &&
+            UnityEngine.Random.Range(0, 100) < 20)
+        {
+            var poison = new StatusEffectApplyData
+            {
+                statusEffectId = StatusEffectProcessor.PoisonStatusId,
+                stackAmount = 1,
+                baseChance = 100
+            };
+            if (StatusEffectProcessor.ApplyPoisonAttempts(target.character, characterManager.character, null, poison) > 0)
+                characterManager.UpdateCharacterUI();
+        }
 
         Debug.Log($"{characterManager.character.Name} - {skill.skillName} 총 피해 {totalFinalDamage}");
     }
@@ -1888,6 +2051,12 @@ public class CombatHandler : MonoBehaviour
             if (!CanApplyStatusAfterCounter(effect.statusEffectId, counterResolveData))
                 continue;
 
+            if (effect.statusEffectId == StatusEffectProcessor.PoisonStatusId)
+            {
+                StatusEffectProcessor.ApplyPoisonAttempts(characterManager.character, target.character, skill, effect);
+                continue;
+            }
+
             int chance = StatusEffectCalculator.GetStatusApplyChance(
                 characterManager.character,
                 target.character,
@@ -1917,37 +2086,6 @@ public class CombatHandler : MonoBehaviour
                     $"{target.character.Name}에게 상태이상 {effect.statusEffectId} 적용 실패 " +
                     $"확률:{chance}% 굴림:{roll}");
             }
-        }
-    }
-
-    private bool CanUseCounterAgainst(
-    SkillDefinitionSO attackSkill,
-    SkillDefinitionSO counterSkill,
-    bool isProtectingOther)
-    {
-        if (attackSkill == null || counterSkill == null)
-            return false;
-
-        if (!counterSkill.isCounterSkill)
-            return false;
-
-        switch (counterSkill.counterActionType)
-        {
-            case CounterActionType.Guard:
-                return true;
-
-            case CounterActionType.Evade:
-                return !isProtectingOther;
-
-            case CounterActionType.Parry:
-                return true;
-
-            case CounterActionType.Break:
-                return attackSkill.isRangedSkill &&
-                       counterSkill.isRangedSkill;
-
-            default:
-                return false;
         }
     }
 
@@ -2089,7 +2227,7 @@ public class CombatHandler : MonoBehaviour
         if (originalTarget == null || protector == null)
             return;
 
-        protector.combatHandler.counterSkillQueue.Clear();
+        protector.combatHandler.ClearCounterQueue();
         protector.combatHandler.RefreshCounterSkillQueueUI(protector);
         protector.UpdateCharacterUI();
 
@@ -2225,7 +2363,8 @@ public class CombatHandler : MonoBehaviour
 
             SkillDefinitionSO defaultCounterSkill =
                 target.combatHandler.GetAutomaticCounterSkill(
-                    skillTargetPair.skill,
+                    skillTargetPair.isConcealed && skillTargetPair.revealLevel != RevealLevel.Full
+                        ? null : skillTargetPair.skill,
                     target);
 
             SkillQueueData data = new SkillQueueData(
@@ -2262,7 +2401,7 @@ public class CombatHandler : MonoBehaviour
             if (character == null || character.combatHandler == null)
                 continue;
 
-            character.combatHandler.counterSkillQueue.Clear();
+            character.combatHandler.ClearCounterQueue();
             character.characterUIHandler?.ClearCounterSkillQueueUI();
         }
 
@@ -2299,7 +2438,7 @@ public class CombatHandler : MonoBehaviour
         bool refundedCurrentSkill = currentEntry.resourcesConsumed;
 
         if (refundedCurrentSkill)
-            RefundResources(currentSkill, false, 1f);
+            RefundCounterResources(currentEntry);
 
         for (int offset = 1; offset <= cycleOrder.Length; offset++)
         {
@@ -2313,9 +2452,6 @@ public class CombatHandler : MonoBehaviour
             if (nextSkill == null)
                 continue;
 
-            if (!ConsumeResources(nextSkill, false))
-                continue;
-
             SkillQueueData replacement = new SkillQueueData(
                 nextSkill,
                 characterManager,
@@ -2326,6 +2462,7 @@ public class CombatHandler : MonoBehaviour
             replacement.incomingSkill = currentEntry.incomingSkill;
             replacement.protectedTarget = currentEntry.protectedTarget;
             replacement.revealLevel = currentEntry.revealLevel;
+            if (!ConsumeCounterResources(replacement, idx)) continue;
             counterSkillQueue[idx] = replacement;
 
             RefreshCounterSkillQueueUI(characterManager);
@@ -2343,7 +2480,11 @@ public class CombatHandler : MonoBehaviour
         }
 
         if (refundedCurrentSkill)
-            ConsumeResources(currentSkill, false);
+        {
+            characterManager.character.CurrentStamina -= currentEntry.paidStaminaCost >= 0 ? currentEntry.paidStaminaCost : currentSkill?.staminaCost ?? 0;
+            characterManager.character.CurrentMentality -= currentEntry.paidMentalCost >= 0 ? currentEntry.paidMentalCost : currentSkill?.mentalCost ?? 0;
+            currentEntry.resourcesConsumed = true;
+        }
     }
 
     private SkillDefinitionSO GetAutomaticCounterSkill(
@@ -2351,6 +2492,8 @@ public class CombatHandler : MonoBehaviour
         CharacterManager protectedTarget)
     {
         bool isProtectingOther = protectedTarget != null && protectedTarget != characterManager;
+        if (isProtectingOther && characterManager.character.IsSelfPreservationActive)
+            return null;
 
         return GetAvailableSkillDefinitions()
             .Where(skill =>
@@ -2358,6 +2501,7 @@ public class CombatHandler : MonoBehaviour
                 skill.isCounterSkill &&
                 skill.CanBeUsedBy(characterManager.character) &&
                 skill.discipline == SkillDiscipline.Basic && skill.GetTotalResourceCost() == 0 &&
+                (!isProtectingOther || skill.counterActionType != CounterActionType.Evade) &&
                 (incomingSkill == null || SkillCounterCalculator.CanUseCounterAgainst(
                      incomingSkill,
                      skill,
@@ -2379,7 +2523,7 @@ public class CombatHandler : MonoBehaviour
         SkillDefinitionSO skill = GetAutomaticCounterSkill(incomingSkill, protectedTarget);
 
         if (skill == null ||
-            characterManager.character.CurrentStamina < skill.staminaCost ||
+            characterManager.character.CurrentStamina < skill.staminaCost + GetProtectionSelectionCost(protectedTarget) ||
             characterManager.character.CurrentMentality < skill.mentalCost)
         {
             return null;
@@ -2394,6 +2538,8 @@ public class CombatHandler : MonoBehaviour
         CharacterManager protectedTarget)
     {
         bool isProtectingOther = protectedTarget != null && protectedTarget != characterManager;
+        if (isProtectingOther && characterManager.character.IsSelfPreservationActive)
+            return null;
 
         return GetAvailableSkillDefinitions()
             .Where(skill =>
@@ -2402,7 +2548,7 @@ public class CombatHandler : MonoBehaviour
                 skill.CanBeUsedBy(characterManager.character) &&
                 skill.discipline == SkillDiscipline.Basic && skill.GetTotalResourceCost() == 0 &&
                 skill.counterActionType == actionType &&
-                characterManager.character.CurrentStamina >= skill.staminaCost &&
+                characterManager.character.CurrentStamina + reservedProtectionStamina >= skill.staminaCost &&
                 characterManager.character.CurrentMentality >= skill.mentalCost &&
                 (incomingSkill == null || SkillCounterCalculator.CanUseCounterAgainst(
                     incomingSkill,
@@ -2456,110 +2602,350 @@ public class CombatHandler : MonoBehaviour
         activeSynergyEffects.Clear();*/
     }
 
-    public IEnumerator HandleAITurn(System.Action onTurnEnd)
+    public float GetAICounterUtility(SkillQueueData incoming, SkillDefinitionSO counter, CharacterManager protectedTarget)
     {
-        yield return new WaitForSeconds(2.0f);
-
-        SkillDefinitionSO selectedSkill = AIChooseSkill();
-        CharacterManager selectedTarget = FindTargetForAI();
-
-        if (selectedSkill != null && selectedTarget != null)
-            SelectSkill(selectedSkill, selectedTarget, false);
-
-        yield return new WaitForSeconds(2.0f);
-        onTurnEnd();
+        if (incoming?.skill == null || counter == null || protectedTarget?.character == null ||
+            !counter.CanBeUsedBy(characterManager.character)) return float.NegativeInfinity;
+        bool protecting = protectedTarget != characterManager;
+        if (protecting && characterManager.character.IsSelfPreservationActive)
+            return float.NegativeInfinity;
+        bool known = !incoming.isConcealed || incoming.revealLevel == RevealLevel.Full;
+        if ((protecting && counter.counterActionType == CounterActionType.Evade) ||
+            (!known && counter.counterActionType == CounterActionType.Break) ||
+            (known && !SkillCounterCalculator.CanUseCounterAgainst(incoming.skill, counter, protecting)))
+            return float.NegativeInfinity;
+        float chance = 0.5f;
+        float mitigation = counter.counterActionType == CounterActionType.Evade
+            ? Mathf.Max(0.25f, counter.minEvadeReductionRate) : Mathf.Clamp(counter.successArmorAttackMultiplier * 0.35f, 0.1f, 0.9f);
+        float threat = 1f;
+        if (known && incoming.user != null)
+        {
+            chance = GetCounterSuccessChancePreview(incoming.skill, incoming.user, protectedTarget, counter, incoming.revealLevel) / 100f;
+            threat = Mathf.Clamp(incoming.skill.GetTotalDamageMultiplier(), 0.5f, 3f);
+            if (counter.counterActionType == CounterActionType.Evade)
+            {
+                mitigation = 1f - GetCounterSuccessDamageMultiplier(incoming.skill, counter, incoming.user.character, characterManager.character);
+                if (incoming.skill.HasAttackEffect(AttackEffectType.Tracking)) mitigation *= 0.6f;
+                if (incoming.skill.HasStatusEffects()) mitigation += 0.2f;
+            }
+            else if (counter.counterActionType == CounterActionType.Guard && incoming.skill.HasAttackEffect(AttackEffectType.Crush))
+                mitigation *= 0.5f;
+            if (HasCounterStyleAdvantage(counter.style, incoming.skill.style)) mitigation += 0.2f;
+            if (protecting && incoming.skill.HasAttackEffect(AttackEffectType.Breakthrough)) threat += 0.4f;
+        }
+        else if (incoming.revealLevel == RevealLevel.Partial)
+        {
+            if (HasCounterStyleAdvantage(counter.style, incoming.skill.style)) chance += 0.1f;
+            float power = incoming.skill.GetTotalDamageMultiplier();
+            threat = power >= 1.5f ? 2f : power >= 0.9f ? 1f : 0.5f;
+            if (counter.counterActionType == CounterActionType.Evade)
+                mitigation += incoming.skill.activationSpeed < 0.9f ? 0.1f : incoming.skill.activationSpeed >= 1.2f ? -0.1f : 0f;
+        }
+        float urgency = 1f + (1f - Mathf.Clamp01((float)protectedTarget.character.CurrentHp /
+            Mathf.Max(1, protectedTarget.character.FinalStats.MaxHp)));
+        float costWeight = characterManager.character.personality == Personality.Aggressive ? 7f : 4f;
+        return chance * Mathf.Clamp01(mitigation) * threat * urgency * 40f - (FormationUtility.GetCounterStaminaCost(counter, characterManager, protectedTarget) + counter.mentalCost) * costWeight;
     }
 
-    private SkillDefinitionSO AIChooseSkill()
+    public void ChooseAICounters()
     {
-        List<SkillDefinitionSO> availableSkills = GetAvailableSkillDefinitions()
-            .Where(skill =>
-                !skill.isCounterSkill &&
-                characterManager.character.CurrentStamina >= skill.staminaCost &&
-                characterManager.character.CurrentMentality >= skill.mentalCost)
-            .ToList();
-
-        if (availableSkills.Count == 0)
+        if (characterManager?.character == null || characterManager.character.IsMine ||
+            characterManager.character.HasTraitFlag(TraitSpecialFlag.CannotCounter) ||
+            MultiplayerSession.Instance?.IsBattleReplica == true) return;
+        CharacterManager attacker = TurnManager.Instance?.currentCharacter;
+        if (attacker == null) return;
+        CharacterManager protectedTarget = TurnManager.Instance.defenseCharacter == characterManager
+            ? TurnManager.Instance.defenseTarget : null;
+        var incoming = attacker.GetSkillQueue().Where(entry => entry != null &&
+            (entry.target == characterManager || (protectedTarget != null && entry.target == protectedTarget))).ToList();
+        var skills = GetAvailableSkillDefinitions().Where(skill => skill != null && skill.isCounterSkill &&
+            skill.CanBeUsedBy(characterManager.character)).ToList();
+        for (int i = 0; i < incoming.Count && i < counterSkillQueue.Count; i++)
         {
-            Debug.Log("사용 가능한 스킬이 없습니다.");
-            return null;
+            SkillDefinitionSO current = counterSkillQueue[i].skill;
+            SkillDefinitionSO best = current;
+            float bestScore = GetAICounterUtility(incoming[i], current, incoming[i].target);
+            foreach (var candidate in skills)
+            {
+                var reserved = counterSkillQueue[i];
+                int reservedStamina = reserved.resourcesConsumed ? Mathf.Max(0, reserved.paidStaminaCost) : 0;
+                int reservedMentality = reserved.resourcesConsumed ? Mathf.Max(0, reserved.paidMentalCost) : 0;
+                if (candidate.staminaCost + GetProtectionReservation(candidate, incoming[i].target, i) - reservedProtectionStamina > characterManager.character.CurrentStamina + reservedStamina ||
+                    candidate.mentalCost > characterManager.character.CurrentMentality + reservedMentality) continue;
+                float score = GetAICounterUtility(incoming[i], candidate, incoming[i].target);
+                if (score > bestScore + 1f) { bestScore = score; best = candidate; }
+            }
+            if (best != null && best != current) SetOrResetCounterSkill(i, best);
         }
+    }
 
-        float personalityDeviationChance = 0.15f;
-        bool deviateFromPersonality = Random.value < personalityDeviationChance;
+    public void ResetAIHistory()
+    {
+        recentAIPlans.Clear();
+        observedCounterSkill = null;
+        lastAITargetId = null;
+    }
 
-        SkillDefinitionSO selectedSkill = null;
+    public IEnumerator HandleAITurn(System.Action onTurnEnd)
+    {
+        yield return new WaitForSeconds(0.6f);
+        if (characterManager == null || !characterManager.isPlayerTurn ||
+            !characterManager.character.IsAlive || MultiplayerSession.Instance?.IsBattleReplica == true)
+            yield break;
 
-        switch (characterManager.character.personality)
+        CharacterData actor = characterManager.character;
+        MonsterRoleSO role = GameDataRegistry.Instance.GetMonsterRole(actor.monsterRoleId);
+        int limit = Mathf.Clamp(role != null ? role.maxQueuedSkills : 1, 1, 3);
+        float reserve = role != null ? role.resourceReserveRatio : 0.2f;
+        float concealPreference = role != null ? role.concealPreference : 0f;
+        var attacks = GetAvailableSkillDefinitions().Where(skill => skill != null && !skill.isCounterSkill &&
+            skill.CanBeUsedBy(actor)).ToList();
+        var targets = GameManager.Instance.GetAllCharacters().Where(target => target != null &&
+            target.character != null && target.character.IsAlive && target.character.IsMine != actor.IsMine).ToList();
+        var plans = new List<AIPlan>();
+        foreach (CharacterManager target in targets)
         {
-            case Personality.Simple:
-                selectedSkill = availableSkills
-                    .OrderBy(skill => skill.staminaCost + skill.mentalCost)
-                    .FirstOrDefault();
-
-                if (deviateFromPersonality)
+            var initial = new AIPlan { target = target };
+            if (target.character.StatusEffects != null)
+                foreach (var status in target.character.StatusEffects)
+                    if (status != null) initial.stacks[status.statusEffectId] = status.stack;
+            var frontier = new List<AIPlan> { initial };
+            for (int depth = 0; depth < limit && frontier.Count > 0; depth++)
+            {
+                var expanded = new List<AIPlan>();
+                foreach (AIPlan previous in frontier)
                 {
-                    selectedSkill = availableSkills
-                        .OrderByDescending(skill => skill.GetTotalDamageMultiplier())
-                        .FirstOrDefault();
+                    if (previous.damage >= target.character.CurrentHp + target.character.PhysicalArmor +
+                        target.character.MagicalArmor) continue;
+                    bool inMelee = characterManager.isInMeleeCombat || previous.actions.Any(x => !x.skill.isRangedSkill);
+                    foreach (SkillDefinitionSO skill in attacks)
+                    {
+                        if ((inMelee && skill.isRangedSkill) ||
+                            (characterManager.isInMeleeCombat && characterManager.meleeTarget != null &&
+                             characterManager.meleeTarget != target)) continue;
+                        for (int hidden = 0; hidden <= 1; hidden++)
+                        {
+                            bool concealed = hidden == 1;
+                            if (concealed && (concealPreference <= 0f || previous.actions.Any(x => x.isConcealed))) continue;
+                            int stamina = previous.stamina + skill.staminaCost +
+                                (concealed ? SkillConcealUtility.GetAdditionalStaminaCost(skill) : 0);
+                            int mentality = previous.mentality + skill.mentalCost +
+                                (concealed ? SkillConcealUtility.GetAdditionalMentalCost(skill) : 0);
+                            if (stamina > actor.CurrentStamina || mentality > actor.CurrentMentality) continue;
+                            var next = new AIPlan
+                            {
+                                target = target, actions = new List<SkillQueueData>(previous.actions),
+                                stacks = new Dictionary<int, float>(previous.stacks), stamina = stamina,
+                                mentality = mentality, damage = previous.damage, score = previous.score
+                            };
+                            next.score += ScoreAIAttack(skill, target, next.stacks, previous.damage,
+                                concealed, concealPreference, out float damage);
+                            next.damage += damage;
+                            next.actions.Add(new SkillQueueData(skill, characterManager, target, concealed, depth + 1));
+                            if (previous.actions.Any(x => x.skill == skill)) next.score -= 9f;
+                            float reserveWeight = actor.personality == Personality.Cautious ? 20f :
+                                actor.personality == Personality.Aggressive ? 5f : 12f;
+                            float beforeDeficit = Mathf.Max(0, actor.FinalStats.MaxStamina * reserve -
+                                (actor.CurrentStamina - previous.stamina)) + Mathf.Max(0, actor.FinalStats.MaxMentality * reserve -
+                                (actor.CurrentMentality - previous.mentality));
+                            float afterDeficit = Mathf.Max(0, actor.FinalStats.MaxStamina * reserve -
+                                (actor.CurrentStamina - stamina)) + Mathf.Max(0, actor.FinalStats.MaxMentality * reserve -
+                                (actor.CurrentMentality - mentality));
+                            next.score -= (afterDeficit - beforeDeficit) * reserveWeight;
+                            expanded.Add(next);
+                            plans.Add(next);
+                        }
+                    }
                 }
-
-                break;
-
-            case Personality.Aggressive:
-                selectedSkill = availableSkills
-                    .OrderByDescending(skill => skill.GetTotalDamageMultiplier())
-                    .FirstOrDefault();
-
-                if (deviateFromPersonality)
-                {
-                    selectedSkill = availableSkills
-                        .OrderBy(skill => skill.staminaCost + skill.mentalCost)
-                        .FirstOrDefault();
-                }
-
-                break;
-
-            case Personality.Cunning:
-                selectedSkill = availableSkills
-                    .FirstOrDefault(skill => skill.HasStatusEffects());
-
-                if (selectedSkill == null)
-                {
-                    selectedSkill = availableSkills
-                        .OrderByDescending(skill => skill.GetTotalDamageMultiplier())
-                        .FirstOrDefault();
-                }
-
-                if (deviateFromPersonality)
-                {
-                    selectedSkill = availableSkills
-                        .OrderBy(skill => skill.staminaCost)
-                        .FirstOrDefault();
-                }
-
-                break;
-
-            case Personality.Cautious:
-                selectedSkill = availableSkills
-                    .OrderBy(skill => skill.staminaCost + skill.mentalCost)
-                    .FirstOrDefault();
-
-                if (deviateFromPersonality)
-                {
-                    selectedSkill = availableSkills
-                        .OrderByDescending(skill => skill.GetTotalDamageMultiplier())
-                        .FirstOrDefault();
-                }
-
-                break;
-
-            default:
-                selectedSkill = availableSkills[0];
-                break;
+                frontier = expanded.OrderByDescending(plan => plan.score).Take(6).ToList();
+            }
         }
+        foreach (AIPlan plan in plans)
+        {
+            string signature = plan.target.character.ID + ":" + string.Join(",", plan.actions.Select(x => x.skill.uid));
+            plan.score -= recentAIPlans.Count(x => x == signature) * 12f;
+            if (actor.personality != Personality.Aggressive && GameManager.Instance.GetAllCharacters().Any(other =>
+                other != null && other != characterManager && other.character != null &&
+                other.character.IsMine == actor.IsMine && other.combatHandler != null &&
+                other.combatHandler.lastAITargetId == plan.target.character.ID)) plan.score -= 5f;
+        }
+        if (plans.Count > 0)
+        {
+            float best = plans.Max(plan => plan.score);
+            var choices = plans.Where(plan => plan.score >= best - Mathf.Max(4f, Mathf.Abs(best) * 0.15f))
+                .OrderByDescending(plan => plan.score).Take(6).ToList();
+            float weight = choices.Sum(plan => 1f / (1f + best - plan.score));
+            float roll = Random.value * weight;
+            AIPlan selected = choices[choices.Count - 1];
+            foreach (AIPlan candidate in choices)
+            {
+                roll -= 1f / (1f + best - candidate.score);
+                if (roll <= 0f) { selected = candidate; break; }
+            }
+            foreach (SkillQueueData action in selected.actions)
+            {
+                int count = skillQueue.Count;
+                SelectSkill(action.skill, action.target, action.isConcealed);
+                if (skillQueue.Count == count) break;
+            }
+            if (skillQueue.Count > 0)
+            {
+                recentAIPlans.Enqueue(selected.target.character.ID + ":" + string.Join(",", skillQueue.Select(x => x.skill.uid)));
+                while (recentAIPlans.Count > 2) recentAIPlans.Dequeue();
+                lastAITargetId = selected.target.character.ID;
+            }
+        }
+        yield return new WaitForSeconds(0.5f);
+        if (characterManager.isPlayerTurn && characterManager.character.IsAlive &&
+            MultiplayerSession.Instance?.IsBattleReplica != true) onTurnEnd?.Invoke();
+    }
 
-        return selectedSkill;
+    private float ScoreAIAttack(SkillDefinitionSO skill, CharacterManager target,
+        Dictionary<int, float> projectedStacks, float previousDamage, bool concealed,
+        float concealPreference, out float expectedDamage)
+    {
+        CharacterData actor = characterManager.character;
+        CharacterData defender = target.character;
+        float damage = 0f;
+        var damageHandler = new DamageHandler();
+        foreach (var component in skill.damageComponents)
+            if (component != null)
+                damage += damageHandler.CalculateDamage(CalculateComponentDamage(skill, component,
+                    component.damageMultiplier * (skill.ShouldUseOffHand(actor) ? 0.9f : 1f)),
+                    defender.FinalStats, component.damageType, component.attribute) * Mathf.Max(1, component.hitCount);
+        float penalty = 0f;
+        float cancelChance = 0f;
+        SkillDefinitionSO observed = target.combatHandler != null ? target.combatHandler.observedCounterSkill : null;
+        if (observed != null && (!observed.CanBeUsedBy(defender) ||
+            !SkillCounterCalculator.CanUseCounterAgainst(skill, observed, false))) observed = null;
+        foreach (var status in projectedStacks.ToList())
+        {
+            var definition = GameDataRegistry.Instance.GetStatusEffect(status.Key);
+            if (definition == null) continue;
+            if (definition.effectType == StatusEffectType.CounterSuccessPenalty ||
+                (definition.effectType == StatusEffectType.PhysicalCounterPenalty && observed?.type == SkillType.Physical) ||
+                (definition.effectType == StatusEffectType.MagicalCounterPenalty && observed?.type == SkillType.Magical))
+                penalty += status.Value * definition.counterPenaltyPerStack;
+            if (cancelChance <= 0f && status.Value > 0f && (definition.effectType == StatusEffectType.CancelNextCounter ||
+                (definition.effectType == StatusEffectType.CancelNextPhysicalCounter && observed != null && observed.type != SkillType.Magical) ||
+                (definition.effectType == StatusEffectType.CancelNextMagicalCounter && observed != null && observed.type != SkillType.Physical)))
+            {
+                cancelChance = Mathf.Max(cancelChance, Mathf.Clamp01(status.Value));
+                projectedStacks.Remove(status.Key);
+                if (definition.immunityStatusId > 0)
+                    projectedStacks[definition.immunityStatusId] = 1f;
+            }
+        }
+        float success = 0.5f;
+        float reduction = 0.3f;
+        if (observed != null && observed.CanBeUsedBy(defender))
+        {
+            success = target.combatHandler.GetCounterSuccessChancePreview(skill, characterManager, target, observed) / 100f;
+            float actualPenalty = StatusEffectProcessor.GetCounterSuccessPenalty(defender, observed);
+            success = Mathf.Clamp(success - (penalty - actualPenalty) / 100f, 0.05f, 0.95f);
+            if (observed.counterActionType == CounterActionType.Evade)
+            {
+                reduction = 1f - GetCounterSuccessDamageMultiplier(skill, observed, actor, defender);
+                if (skill.HasAttackEffect(AttackEffectType.Tracking)) reduction *= 0.6f;
+            }
+            else if (observed.counterActionType == CounterActionType.Guard || observed.counterActionType == CounterActionType.Parry)
+            {
+                float armor = GetCounterArmorBasePower(defender, observed) * SkillCounterCalculator.GetCounterSuccessEffectScale(
+                    SkillCounterCalculator.GetCounterPowerRatio(actor, defender, skill, observed));
+                if (observed.counterActionType == CounterActionType.Guard && skill.HasAttackEffect(AttackEffectType.Crush)) armor *= 0.5f;
+                reduction = Mathf.Clamp01(armor / Mathf.Max(1f, damage));
+            }
+        }
+        else success = Mathf.Clamp(success - penalty / 100f, 0.05f, 0.95f);
+        if (defender.HasTraitFlag(TraitSpecialFlag.CannotCounter)) success = 0f;
+        success *= 1f - cancelChance;
+        expectedDamage = damage * (1f - success * Mathf.Clamp01(reduction));
+        float remaining = Mathf.Max(0f, defender.CurrentHp + defender.PhysicalArmor + defender.MagicalArmor - previousDamage);
+        float scale = Mathf.Max(10f, defender.FinalStats.MaxHp);
+        float score = Mathf.Min(expectedDamage, remaining) / scale * 100f;
+        if (expectedDamage >= remaining && remaining > 0f) score += actor.personality == Personality.Aggressive ? 25f : 16f;
+        if (actor.personality == Personality.Aggressive) score *= 1.15f;
+        float statusWeight = actor.personality == Personality.Cunning ? 1.4f : 1f;
+        float lands = 1f - success * (observed != null && observed.counterActionType == CounterActionType.Evade ? 1f : 0.15f);
+        foreach (var effect in skill.statusConsumeEffects)
+        {
+            if (effect == null || !projectedStacks.TryGetValue(effect.sourceStatusId, out float available)) continue;
+            if (effect.resultStatusId > 0 && (!StatusEffectProcessor.CanApplyStatus(defender, effect.resultStatusId) ||
+                projectedStacks.Any(status => status.Value > 0f &&
+                    GameDataRegistry.Instance.GetStatusEffect(status.Key) is BuffDefinitionSO immunity &&
+                    immunity.blockedStatusId == effect.resultStatusId))) continue;
+            float consumed = effect.consumeAllStacks ? available : Mathf.Min(available, effect.maxConsumeStack);
+            if (consumed <= 0f) continue;
+            score += consumed * effect.damagePerStackAttackMultiplier * 10f;
+            float consumeChance = 1f;
+            if (effect.resultStatusId > 0)
+            {
+                var resultEffect = new StatusEffectApplyData
+                {
+                    statusEffectId = effect.resultStatusId,
+                    baseChance = Mathf.RoundToInt(effect.resultBaseChance + consumed * effect.resultChancePerConsumedStack),
+                    stackAmount = Mathf.Max(1, effect.resultStackAmount)
+                };
+                float probability = StatusEffectCalculator.GetStatusApplyChance(actor, defender, null, resultEffect) / 100f;
+                consumeChance = probability;
+                projectedStacks.TryGetValue(effect.resultStatusId, out float previous);
+                projectedStacks[effect.resultStatusId] = Mathf.Max(previous, probability * resultEffect.stackAmount);
+                score += probability * 7f * statusWeight;
+            }
+            if (effect.removeConsumedStacks) projectedStacks[effect.sourceStatusId] = Mathf.Max(0f, available - consumed * consumeChance);
+        }
+        foreach (var effect in skill.statusEffects)
+        {
+            if (effect == null) continue;
+            var definition = GameDataRegistry.Instance.GetStatusEffect(effect.statusEffectId);
+            if (definition == null || !StatusEffectProcessor.CanApplyStatus(defender, effect.statusEffectId) ||
+                projectedStacks.Any(status => status.Value > 0f &&
+                    GameDataRegistry.Instance.GetStatusEffect(status.Key) is BuffDefinitionSO immunity &&
+                    immunity.blockedStatusId == effect.statusEffectId)) continue;
+            float chance = StatusEffectCalculator.GetStatusApplyChance(actor, defender, skill, effect) / 100f * lands;
+            projectedStacks.TryGetValue(effect.statusEffectId, out float previous);
+            if (definition.effectType == StatusEffectType.Poison)
+            {
+                float projectedPoison = previous;
+                for (int attempt = 0; attempt < Mathf.Max(1, effect.stackAmount); attempt++)
+                    projectedPoison += StatusEffectCalculator.GetStatusApplyChance(actor, defender, skill, effect, projectedPoison) / 100f * lands;
+                projectedStacks[effect.statusEffectId] = projectedPoison;
+                float hpAtTick = Mathf.Max(0, defender.CurrentHp - previousDamage - expectedDamage);
+                float beforePoison = Mathf.Min(hpAtTick, hpAtTick * previous * 0.02f);
+                float afterPoison = Mathf.Min(hpAtTick, hpAtTick * projectedPoison * 0.02f);
+                score += (afterPoison - beforePoison) / scale * 150f * statusWeight;
+                continue;
+            }
+            float added = effect.stackAmount * chance;
+            projectedStacks[effect.statusEffectId] = definition.maxStack > 0
+                ? Mathf.Min(definition.maxStack, previous + added) : previous + added;
+            score += (projectedStacks[effect.statusEffectId] - previous) * 3f * statusWeight;
+            if (definition.automaticResultStatusId > 0 && definition.maxStack > 0 && previous + added > definition.maxStack &&
+                StatusEffectProcessor.CanApplyStatus(defender, definition.automaticResultStatusId) &&
+                !projectedStacks.Any(status => status.Value > 0f &&
+                    GameDataRegistry.Instance.GetStatusEffect(status.Key) is BuffDefinitionSO immunity &&
+                    immunity.blockedStatusId == definition.automaticResultStatusId))
+            {
+                projectedStacks[definition.automaticResultStatusId] = Mathf.Clamp01((previous + added - definition.maxStack));
+                projectedStacks[effect.statusEffectId] = 0f;
+            }
+        }
+        if (skill.HasAttackEffect(AttackEffectType.Breakthrough) && GameManager.Instance.GetAllCharacters().Any(other =>
+            other != null && other != target && other.character != null && other.character.IsAlive &&
+            other.character.IsMine == defender.IsMine && other.isFront)) score += 4f;
+        int cost = skill.GetTotalResourceCost();
+        if (concealed)
+        {
+            var perceiver = SkillConcealUtility.GetBestPerceiver(GameManager.Instance.GetAllCharacters()
+                .Where(other => other != null && other.character != null && other.character.IsAlive &&
+                    other.character.IsMine != actor.IsMine).Select(other => other.character).ToList());
+            float revealChance = SkillConcealUtility.GetRevealChance(perceiver, actor, skill, 1) / 100f;
+            float threat = skill.HasStatusEffects() || skill.HasStatusConsumeEffects() || skill.attackEffects.Count > 0 ? 1.4f : 1f;
+            score += concealPreference * (1f - revealChance) * threat * 20f - revealChance * 4f;
+            cost += SkillConcealUtility.GetAdditionalStaminaCost(skill) + SkillConcealUtility.GetAdditionalMentalCost(skill);
+        }
+        score -= cost * (actor.personality == Personality.Simple || actor.personality == Personality.Cautious ? 5f : 3f) + 4f;
+        return score;
     }
 
     private List<SkillDefinitionSO> GetAvailableSkillDefinitions()
@@ -2583,74 +2969,6 @@ public class CombatHandler : MonoBehaviour
         }
 
         return result;
-    }
-
-    private CharacterManager FindTargetForAI()
-    {
-        CharacterManager selectedTarget = null;
-
-        List<CharacterManager> allCharacters = GameManager.Instance.GetAllCharacters();
-
-        List<CharacterManager> enemies = allCharacters
-            .Where(character =>
-                character.character.IsMine != characterManager.character.IsMine &&
-                character.character.IsAlive)
-            .ToList();
-
-        if (enemies.Count == 0)
-        {
-            Debug.Log("공격할 대상이 없습니다.");
-            return null;
-        }
-
-        float personalityDeviationChance = 0.15f;
-        bool deviateFromPersonality = Random.value < personalityDeviationChance;
-
-        switch (characterManager.character.personality)
-        {
-            case Personality.Simple:
-                selectedTarget = enemies.FirstOrDefault();
-                if (deviateFromPersonality)
-                    selectedTarget = enemies.OrderBy(enemy => enemy.character.CurrentHp).FirstOrDefault();
-                break;
-
-            case Personality.Aggressive:
-                selectedTarget = enemies.OrderBy(enemy => enemy.character.CurrentHp).FirstOrDefault();
-                if (deviateFromPersonality)
-                    selectedTarget = enemies.FirstOrDefault();
-                break;
-
-            case Personality.Cunning:
-                selectedTarget = enemies.OrderBy(enemy => enemy.character.CurrentHp).FirstOrDefault();
-                if (deviateFromPersonality)
-                    selectedTarget = enemies.OrderByDescending(enemy => enemy.character.FinalStats.PhysicalDefense).FirstOrDefault();
-                break;
-
-            case Personality.Cautious:
-                selectedTarget = enemies
-                    .Where(enemy => enemy.character.StatusEffects != null && enemy.character.StatusEffects.Count > 0)
-                    .OrderBy(enemy => enemy.character.CurrentHp)
-                    .FirstOrDefault();
-
-                if (selectedTarget == null || deviateFromPersonality)
-                    selectedTarget = enemies.OrderBy(enemy => enemy.character.CurrentHp).FirstOrDefault();
-                break;
-
-            default:
-                selectedTarget = enemies[0];
-                break;
-        }
-
-        return selectedTarget;
-    }
-
-    private SkillDefinitionSO AIChooseCounterSkill(SkillDefinitionSO incomingSkill)
-    {
-        return GetAvailableSkillDefinitions()
-            .FirstOrDefault(skill =>
-                skill.isCounterSkill &&
-                characterManager.character.CurrentStamina >= skill.staminaCost &&
-                characterManager.character.CurrentMentality >= skill.mentalCost);
     }
 
     private void RefreshSkillQueueUI(CharacterManager target)

@@ -77,6 +77,38 @@ public class TownTraitPreviewCardUI : MonoBehaviour
         AppendStatChanges(changes, stats, trait.isPercentage);
         AppendSpecialStatChanges(changes, specialStats);
 
+        if (trait.specialFlags != null)
+        {
+            foreach (TraitSpecialFlag flag in trait.specialFlags)
+            {
+                string label = flag switch
+                {
+                    TraitSpecialFlag.Logger => "벌목 전문성",
+                    TraitSpecialFlag.Miner => "채광 전문성",
+                    TraitSpecialFlag.Herbalist => "약초 채집 전문성",
+                    TraitSpecialFlag.Hunter => "사냥 전문성",
+                    _ => null
+                };
+                if (label == null)
+                    continue;
+
+                int[] bonuses = DispatchSettings.Current?.professionBonus;
+                if (bonuses != null && bonuses.Length > 0)
+                {
+                    TraitGrade grade = runtime != null
+                        ? TraitGradeUtility.GetGrade(runtime.point, trait)
+                        : trait.defaultAcquireGrade;
+                    AppendValue(changes, label, bonuses[Mathf.Clamp((int)grade, 0, bonuses.Length - 1)]);
+                }
+                else
+                {
+                    if (changes.Length > 0)
+                        changes.Append('\n');
+                    changes.Append($"{label} 증가");
+                }
+            }
+        }
+
         if (changes.Length > 0)
         {
             if (text.Length > 0)
@@ -165,6 +197,8 @@ public class TownTraitPreviewCardUI : MonoBehaviour
         AppendValue(text, "마법 스킬 특화", stats.MagicSpecialization, "%");
         AppendValue(text, "몬스터 스킬 특화", stats.MonsterSpecialization, "%");
         AppendValue(text, "맵 탐지 범위", stats.MapDetectionRange);
+        AppendValue(text, "골드 획득률", stats.GoldAcquisitionRateBonus, "%");
+        AppendValue(text, "아이템 드롭률", stats.ItemDropRateBonus, "%");
         AppendValue(text, "처치 시 HP 회복", stats.KillHpRecovery);
         AppendValue(text, "처치 시 지구력 회복", stats.KillStaminaRecovery);
         AppendValue(text, "처치 시 정신력 회복", stats.KillMentalityRecovery);
@@ -197,19 +231,6 @@ public class TownTraitPreviewCardUI : MonoBehaviour
             text.Append('\n');
 
         text.Append($"{label} {(value > 0f ? "+" : "-")}{Mathf.Abs(value):0.##}{suffix}");
-    }
-
-    private static string GetSubjectParticle(string label)
-    {
-        if (string.IsNullOrEmpty(label))
-            return "가";
-
-        char lastCharacter = label[label.Length - 1];
-
-        if (lastCharacter < '가' || lastCharacter > '힣')
-            return "가";
-
-        return (lastCharacter - '가') % 28 == 0 ? "가" : "이";
     }
 
     private static string GetWeaponTypeText(WeaponType weaponType)

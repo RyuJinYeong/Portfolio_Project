@@ -11,8 +11,9 @@ public class TownCharacterStatsDetailUI : MonoBehaviour
 
     public void Refresh(CharacterStats stats)
     {
-        if (statValues == null)
-            return;
+        if (statValues == null || statValues.Length == 0 ||
+            System.Array.Exists(statValues, value => value == null))
+            statValues = GetComponentsInChildren<TownCharacterStatValueUI>(true);
 
         foreach (TownCharacterStatValueUI statValue in statValues)
         {

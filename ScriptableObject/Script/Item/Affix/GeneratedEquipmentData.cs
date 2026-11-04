@@ -13,6 +13,8 @@ public class GeneratedEquipmentData
 
     public int tier;
     public EquipmentRarity rarity;
+    public bool hasQuality;
+    public int qualityPercent;
 
     // 수식어까지 반영된 최종 이름
     public string generatedName;

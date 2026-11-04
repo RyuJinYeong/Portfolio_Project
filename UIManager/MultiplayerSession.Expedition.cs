@@ -28,6 +28,8 @@ public partial class MultiplayerSession
         public SharedDecision decision;
         public string text;
         public Dictionary<string, int> battleGold = new();
+        public Dictionary<string, int> merchantGold = new();
+        public Dictionary<string, string> merchantEquipmentOwners = new();
         public List<InventorySlotData> pendingLoot = new();
         public List<SharedLoot> claimedLoot = new();
         public bool questCompleted;
@@ -38,6 +40,10 @@ public partial class MultiplayerSession
         public bool settlementPrepared;
         public bool resuming;
         public Dictionary<string, int> sortiePay = new();
+        public Dictionary<string, int> travelGold = new();
+        public Dictionary<string, int> supplies = new();
+        public Dictionary<string, int> supplyCapacities = new();
+        public Dictionary<string, int> supplyCosts = new();
         public FriendlyMatchSettings friendly;
     }
 
@@ -54,6 +60,7 @@ public partial class MultiplayerSession
         public CharacterSaveDTO character;
         public int roleId;
         public bool isFront;
+        public int formationLane = -1;
         public bool grantsExperience;
         public List<GeneratedEquipmentData> equipment = new();
     }
@@ -85,7 +92,6 @@ public partial class MultiplayerSession
     private int handledPhase = -1;
     private int handledNode = -1;
     private QuestEncounterResolution sharedResolution;
-    private int appliedBattleGold;
 
     private List<GeneratedEquipmentData> GetFormationEquipment(CharacterData character)
     {
@@ -112,6 +118,13 @@ public partial class MultiplayerSession
         serverExpedition = resumeCheckpoint != null ? JsonConvert.DeserializeObject<ExpeditionState>(JsonConvert.SerializeObject(resumeCheckpoint)) : new ExpeditionState
         {
             id = Guid.NewGuid().ToString("N"), phase = ExpeditionPhase.Preparing,
+            travelGold = new Dictionary<string, int>(serverFormation.travelGold),
+            supplyCapacities = serverFormation.supplyCapacities.Where(e => serverFormation.members.Any(m => m.host && m.ownerId == e.Key))
+                .ToDictionary(e => e.Key, e => e.Value),
+            supplies = serverFormation.supplyCapacities.Where(e => serverFormation.members.Any(m => m.host && m.ownerId == e.Key))
+                .ToDictionary(e => e.Key, e => e.Value),
+            supplyCosts = serverFormation.supplyCapacities.Where(e => serverFormation.members.Any(m => m.host && m.ownerId == e.Key)).ToDictionary(e => e.Key,
+                e => CompanyFacilitySettings.Current.CalculateSupplyRefillCost(serverFormation.supplies.GetValueOrDefault(e.Key), e.Value)),
             party = JsonConvert.DeserializeObject<List<FormationSlot>>(JsonConvert.SerializeObject(serverFormation.slots)),
             players = JsonConvert.DeserializeObject<List<FormationMember>>(JsonConvert.SerializeObject(serverFormation.members)),
             friendly = serverFormation.friendly == null ? null : JsonConvert.DeserializeObject<FriendlyMatchSettings>(JsonConvert.SerializeObject(serverFormation.friendly)),
@@ -142,6 +155,10 @@ public partial class MultiplayerSession
         if (!Connected) return;
         var state = JsonConvert.DeserializeObject<ExpeditionState>(message.json);
         if (state == null || (Expedition?.id == state.id && state.revision <= Expedition.revision)) return;
+        string supplyOwner = state.players?.Find(p => p.host)?.ownerId;
+        bool sharedSupplyChanged = state.friendly == null && supplyOwner != null &&
+            (Expedition?.supplies?.GetValueOrDefault(supplyOwner) != state.supplies.GetValueOrDefault(supplyOwner) ||
+             Expedition?.supplyCapacities?.GetValueOrDefault(supplyOwner) != state.supplyCapacities.GetValueOrDefault(supplyOwner));
         Expedition = state;
         if (state.friendly != null)
         {
@@ -222,7 +239,6 @@ public partial class MultiplayerSession
             var player = PlayerManager.Instance.GetCurrentPlayerData();
             beforeExpedition = JsonConvert.DeserializeObject<PlayerSaveDTO>(JsonConvert.SerializeObject(SaveMapper.ToDto(player)));
             beforeCharacters.Clear();
-            appliedBattleGold = 0;
             foreach (var manager in CharacterPoolManager.Instance.All())
                 if (player.characterIds.Contains(manager.character.ID))
                     beforeCharacters[manager.character.ID] = JsonConvert.DeserializeObject<CharacterSaveDTO>(
@@ -237,21 +253,31 @@ public partial class MultiplayerSession
         {
             QuestManager.Instance.active = state.questCompleted && !state.resuming ? null : IsHost ? serverExpedition.runtime : state.runtime;
             var player = PlayerManager.Instance.GetCurrentPlayerData();
+            int previousSupplies = player.supplies;
             player.activeCharacterIds = state.party.Select(slot => slot.character.id).ToList();
             state.battleGold.TryGetValue(LocalProfileId, out int earnedGold);
-            player.gold += earnedGold - appliedBattleGold;
-            appliedBattleGold = earnedGold;
+            if (state.friendly == null)
+            {
+                state.travelGold.TryGetValue(LocalProfileId, out int travel);
+                state.sortiePay.TryGetValue(LocalProfileId, out int pay);
+                state.supplyCosts.TryGetValue(LocalProfileId, out int supplyCost);
+                if (state.supplies.TryGetValue(LocalProfileId, out int supply)) player.supplies = supply;
+                player.expeditionGold = travel + earnedGold + state.merchantGold.GetValueOrDefault(LocalProfileId);
+                player.gold = beforeExpedition.gold - pay - (beforeExpedition.reservedExpeditionId == state.id ? 0 : travel + supplyCost);
+            }
             player.currentStage = state.runtime.stageKey;
             foreach (var slot in state.party)
             {
-                player.SetPosition(slot.character.id, slot.isFront);
+                player.SetPosition(slot.character.id, slot.isFront, slot.formationLane);
                 foreach (var item in slot.equipment) EquipmentInstanceRepository.AddRuntime(item);
             }
             foreach (var item in state.equipment) EquipmentInstanceRepository.AddRuntime(item);
             player.expeditionStorage = state.inventory;
+            if (player.supplies != previousSupplies || sharedSupplyChanged || state.runtime?.routeNodes?.Any(n => n.merchantStock != null) == true) SharedInventoryUtility.NotifyInventoryChanged();
         }
 
         int node = state.runtime?.currentRouteNodeId ?? -1;
+        if (InExpedition && state.phase == ExpeditionPhase.Map) ApplyExpeditionCharacters();
         bool newPhase = handledExpeditionId != state.id || handledPhase != (int)state.phase || handledNode != node;
         handledExpeditionId = state.id;
         handledPhase = (int)state.phase;
@@ -261,9 +287,6 @@ public partial class MultiplayerSession
             switch (state.phase)
             {
                 case ExpeditionPhase.LoadingParty:
-                    var player = PlayerManager.Instance.GetCurrentPlayerData();
-                    state.sortiePay.TryGetValue(LocalProfileId, out int sortiePay);
-                    player.gold -= sortiePay;
                     StartCoroutine(LoadExpeditionPortraits(state.id));
                     break;
                 case ExpeditionPhase.Map:
@@ -306,7 +329,7 @@ public partial class MultiplayerSession
                     UIManager.Instance.GetComponent<FriendlyMatchLobbyUI>().ShowResult(state);
                 else SendExpeditionCommand("settled");
             }
-            else Status = "보상 저장이 보류되었습니다. 창고와 디스크의 여유 공간을 확보한 뒤 보관 원정에서 다시 수령하세요.";
+            else Status = "보상 저장이 보류되었습니다. 창고·디스크 여유 공간과 정산 수당을 확인한 뒤 보관 원정에서 다시 수령하세요.";
         }
         ExpeditionChanged?.Invoke();
         RefreshControls();
@@ -394,6 +417,9 @@ public partial class MultiplayerSession
         if (serverExpedition == null || serverExpedition.id != command.expeditionId ||
             serverExpedition.phase == ExpeditionPhase.Ended ||
             !members.TryGetValue(connection.ClientId, out var member)) return;
+        if (command.action == "merchant") { HandleMerchantCommand(member.profileId, command); return; }
+        if (command.action == "merchantItem") { HandleMerchantItemCommand(member.profileId, command); return; }
+        if (command.action == "potion") { HandlePotionCommand(member.profileId, command); return; }
         if (command.action == "settlementReady" && serverExpedition.settlementPrepared && !serverExpedition.finished)
         {
             expeditionAcks.Add(member.profileId);
@@ -442,6 +468,11 @@ public partial class MultiplayerSession
                 FinishFriendlyBattle(1 - FriendlyTeam(member.profileId));
                 return;
             }
+            if (command.action == "leave" && serverExpedition.runtime?.greed != null && !serverExpedition.settlementPrepared)
+            {
+                FinishGreedExpedition(true);
+                return;
+            }
             AbortExpedition(command.action == "leave" ? "참가자가 공동 원정을 종료했습니다." : "출발 조건이 변경되어 원정을 취소했습니다.");
             return;
         }
@@ -475,6 +506,12 @@ public partial class MultiplayerSession
                     serverExpedition.sortiePay.TryGetValue(slot.ownerId, out int total);
                     serverExpedition.sortiePay[slot.ownerId] = total + pay;
                 }
+                if (!serverExpedition.resuming && serverExpedition.runtime?.greed != null && !SaveGreedDeparture())
+                {
+                    QuestManager.Instance.active = null;
+                    AbortExpedition("열쇠 또는 출발 저장을 확인할 수 없습니다.");
+                    return;
+                }
                 serverExpedition.phase = ExpeditionPhase.LoadingParty;
                 serverExpedition.text = "원정대 캐릭터와 초상화를 불러오고 있습니다.";
                 expeditionDeadline = Time.realtimeSinceStartup + 90f;
@@ -502,7 +539,8 @@ public partial class MultiplayerSession
             {
                 if (serverExpedition.resuming) { ResumeLoadedNode(); return; }
                 var node = QuestManager.Instance.GetCurrentRouteNode();
-                if (node.type == QuestRouteNodeType.Rest || node.type == QuestRouteNodeType.RandomEncounter) BeginEncounterDecision();
+                if (node.type == QuestRouteNodeType.GreedChest || node.type == QuestRouteNodeType.GreedGate) BeginGreedNode();
+                else if (node.type == QuestRouteNodeType.Rest || node.type == QuestRouteNodeType.RandomEncounter) BeginEncounterDecision();
                 else
                 {
                     GameManager.Instance.PrepareSharedQuestBattle();
@@ -525,7 +563,7 @@ public partial class MultiplayerSession
             .Where(cm => cm != null && !cm.character.IsMine)
             .Select(cm => new SharedMonster
             {
-                character = SaveMapper.ToDto(cm.character), roleId = cm.character.monsterRoleId, isFront = cm.isFront,
+                character = SaveMapper.ToDto(cm.character), roleId = cm.character.monsterRoleId, isFront = cm.isFront, formationLane = cm.formationLane,
                 grantsExperience = cm.character.GrantsExperience, equipment = GetFormationEquipment(cm.character)
             }).ToList();
         serverExpedition.phase = ExpeditionPhase.Battle;
@@ -542,6 +580,8 @@ public partial class MultiplayerSession
         {
             if (serverExpedition.friendly != null && serverExpedition.phase != ExpeditionPhase.Preparing)
                 FinishFriendlyBattle(1 - FriendlyTeam(LocalProfileId));
+            else if (serverExpedition.runtime?.greed != null && !serverExpedition.settlementPrepared)
+                FinishGreedExpedition(true);
             else
                 AbortExpedition("참가자가 공동 원정을 종료했습니다.");
             return;
@@ -591,7 +631,12 @@ public partial class MultiplayerSession
         StopAllCoroutines();
         if (beforeExpedition != null)
         {
-            PlayerManager.Instance.SetCurrentPlayerData(SaveMapper.FromDto(beforeExpedition));
+            var restored = SaveMapper.FromDto(beforeExpedition);
+            PlayerManager.Instance.RestoreDispatchProgress(restored);
+            PlayerManager.Instance.SetCurrentPlayerData(restored);
+            bool reportInterrupted = !committed && Expedition?.friendly == null &&
+                Expedition?.sortiePay?.ContainsKey(LocalProfileId) == true;
+            string interruptedTitle = Expedition?.runtime?.def?.title;
             foreach (var saved in beforeCharacters)
             {
                 var manager = CharacterPoolManager.Instance.Get(saved.Key);
@@ -630,6 +675,22 @@ public partial class MultiplayerSession
             }
             UIManager.Instance.CloseManagedWindows();
             GameManager.Instance.RestoreTownAfterSharedPreview();
+            if (reportInterrupted)
+            {
+                var restoredPlayer = PlayerManager.Instance.GetCurrentPlayerData();
+                restoredPlayer.townShopStock = null;
+                restoredPlayer.townShopBuyback?.Clear();
+                restoredPlayer.expeditionReport = new ExpeditionReportData
+                {
+                    title = interruptedTitle,
+                    outcome = string.IsNullOrEmpty(restoredPlayer.reservedExpeditionId)
+                        ? "공동 원정 중단 · 출전 전 저장 상태로 복원"
+                        : "공동 원정 중단 · 반입 여비는 보관 원정에 유지",
+                    startGold = restoredPlayer.gold
+                };
+                restoredPlayer.expeditionReport.Finish(restoredPlayer, ExpeditionReportData.CountItems(restoredPlayer.accountStorage));
+                PlayerManager.Instance.SavePlayerDataToPlayFab();
+            }
         }
         beforeCharacters.Clear();
         remotePoolIds.Clear();

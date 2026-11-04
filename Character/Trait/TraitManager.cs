@@ -99,7 +99,9 @@ public static class TraitManager
         if (subWeapon != null && (!character.CanEquipSubWeapon() ||
             (character.HasTraitFlag(TraitSpecialFlag.FearOfBlades) &&
              subWeapon.weaponType != WeaponType.Mace && subWeapon.weaponType != WeaponType.Hammer &&
-             subWeapon.weaponType != WeaponType.Shield && subWeapon.weaponType != WeaponType.Staff)))
+             subWeapon.weaponType != WeaponType.Shield && subWeapon.weaponType != WeaponType.Staff &&
+             subWeapon.weaponType != WeaponType.Bow && subWeapon.weaponType != WeaponType.Book &&
+             subWeapon.weaponType != WeaponType.Orb)))
             EquipmentManager.Unequip(manager, EquipmentType.SubWeapon, 1);
     }
 }

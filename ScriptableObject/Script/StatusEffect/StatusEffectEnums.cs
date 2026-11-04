@@ -2,14 +2,8 @@
 public enum StatusDurationType
 {
     QueueTurn,   // 현재 전투턴/스킬큐 안에서만 지속
-    FullTurn     // 여러 턴 지속
-}
-
-public enum StatusStackType
-{
-    None,
-    Stack,
-    RefreshDuration
+    FullTurn,     // 여러 턴 지속
+    Expedition
 }
 
 public enum StatusEffectType
@@ -28,5 +22,7 @@ public enum StatusEffectType
     CancelNextMagicalCounter,
     CounterImmunity,
     PhysicalCounterImmunity,
-    MagicalCounterImmunity
+    MagicalCounterImmunity,
+    Poison,
+    ExpeditionModifier
 }

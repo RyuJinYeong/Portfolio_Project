@@ -32,9 +32,8 @@ public class ActionBlock_WeaponTrail : ActionBlock_Base
             if (trail.trailName != trailName)
                 continue;
 
-            BindToEquippedWeapon(presentation, trail);
-
-            if (!trail.isActiveAndEnabled)
+            if (trail.vfxComponent == null || !BindToEquippedWeapon(presentation, trail) ||
+                !trail.isActiveAndEnabled)
                 continue;
 
             activeTrail = trail;
@@ -71,7 +70,7 @@ public class ActionBlock_WeaponTrail : ActionBlock_Base
         base.OnExit();
     }
 
-    private void BindToEquippedWeapon(
+    private bool BindToEquippedWeapon(
         BattlePresentationHandler presentation,
         WeaponTrailEffect trail)
     {
@@ -81,7 +80,7 @@ public class ActionBlock_WeaponTrail : ActionBlock_Base
 
         if (manager == null || manager.character == null ||
             customization == null || customization.weaponRoot == null)
-            return;
+            return false;
 
         bool bindOffHand = useOffHand || presentation.CurrentSkillUsesOffHand;
         EquipmentRuntimeData equipment = bindOffHand
@@ -89,25 +88,40 @@ public class ActionBlock_WeaponTrail : ActionBlock_Base
             : manager.character.GetMainWeaponRuntime();
 
         if (equipment == null || string.IsNullOrEmpty(equipment.visualKey))
-            return;
+            return false;
 
         Transform weaponVisual = FindChildRecursive(
             customization.weaponRoot,
             equipment.visualKey);
 
-        if (weaponVisual == null || !weaponVisual.gameObject.activeInHierarchy)
-            return;
+        if (weaponVisual == null && !bindOffHand &&
+            equipment.definition is WeaponDefinitionSO weapon &&
+            weapon.weaponType == WeaponType.Hammer && weapon.weaponTags != null &&
+            weapon.weaponTags.Contains(WeaponTag.TwoHanded) && customization.twoHandedWeapons != null)
+        {
+            foreach (GameObject model in customization.twoHandedWeapons)
+            {
+                if (model != null && model.activeInHierarchy && model.name.Contains("Hammer"))
+                {
+                    weaponVisual = model.transform;
+                    break;
+                }
+            }
+        }
 
-        if (trail.transform.parent == weaponVisual)
-            return;
+        if (weaponVisual == null || !weaponVisual.gameObject.activeInHierarchy)
+            return false;
 
         trail.transform.SetParent(weaponVisual, false);
         trail.transform.localPosition = Vector3.zero;
         trail.transform.localRotation = Quaternion.identity;
         trail.transform.localScale = Vector3.one;
         trail.weaponMountTransform = weaponVisual;
-        FitTrailToWeapon(trail, weaponVisual);
+        if (!FitTrailToWeapon(trail, weaponVisual))
+            return false;
+
         trail.gameObject.SetActive(true);
+        return true;
     }
 
     private Transform FindChildRecursive(Transform root, string targetName)
@@ -125,63 +139,16 @@ public class ActionBlock_WeaponTrail : ActionBlock_Base
         return null;
     }
 
-    private void FitTrailToWeapon(WeaponTrailEffect trail, Transform weaponVisual)
+    private bool FitTrailToWeapon(WeaponTrailEffect trail, Transform weaponVisual)
     {
-        Renderer[] renderers = weaponVisual.GetComponentsInChildren<Renderer>(false);
-        Vector3 minimum = new Vector3(float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity);
-        Vector3 maximum = new Vector3(float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity);
-        bool hasBounds = false;
+        Transform start = weaponVisual.Find("TrailStart");
+        Transform end = weaponVisual.Find("TrailEnd");
+        if (start == null || end == null || trail.lineBottomTransform == null ||
+            trail.lineTipTransform == null || (end.position - start.position).sqrMagnitude < 0.000001f)
+            return false;
 
-        foreach (Renderer renderer in renderers)
-        {
-            if (renderer.transform.IsChildOf(trail.transform))
-                continue;
-
-            Bounds bounds = renderer.bounds;
-            Vector3 min = bounds.min;
-            Vector3 max = bounds.max;
-
-            for (int x = 0; x <= 1; x++)
-            {
-                for (int y = 0; y <= 1; y++)
-                {
-                    for (int z = 0; z <= 1; z++)
-                    {
-                        Vector3 worldPoint = new Vector3(
-                            x == 0 ? min.x : max.x,
-                            y == 0 ? min.y : max.y,
-                            z == 0 ? min.z : max.z);
-                        Vector3 localPoint = weaponVisual.InverseTransformPoint(worldPoint);
-                        minimum = Vector3.Min(minimum, localPoint);
-                        maximum = Vector3.Max(maximum, localPoint);
-                        hasBounds = true;
-                    }
-                }
-            }
-        }
-
-        if (!hasBounds || trail.lineBottomTransform == null || trail.lineTipTransform == null)
-            return;
-
-        Vector3 size = maximum - minimum;
-        int axis = size.y > size.x ? 1 : 0;
-        if (size.z > size[axis])
-            axis = 2;
-
-        float farEnd = Mathf.Abs(maximum[axis]) >= Mathf.Abs(minimum[axis])
-            ? maximum[axis]
-            : minimum[axis];
-
-        if (Mathf.Abs(farEnd) < 0.01f)
-            return;
-
-        Vector3 center = (minimum + maximum) * 0.5f;
-        Vector3 bottom = center;
-        Vector3 tip = center;
-        bottom[axis] = farEnd * 0.2f;
-        tip[axis] = farEnd * 0.95f;
-
-        trail.lineBottomTransform.position = weaponVisual.TransformPoint(bottom);
-        trail.lineTipTransform.position = weaponVisual.TransformPoint(tip);
+        trail.lineBottomTransform.position = start.position;
+        trail.lineTipTransform.position = end.position;
+        return true;
     }
 }

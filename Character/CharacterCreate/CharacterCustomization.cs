@@ -86,7 +86,8 @@ public class CharacterCustomization : MonoBehaviour
         if (modelRoot == null) return;
 
         cachedTransforms = modelRoot.GetComponentsInChildren<Transform>(true);
-        cachedRenderers = modelRoot.GetComponentsInChildren<Renderer>(true);
+        cachedRenderers = modelRoot.GetComponentsInChildren<Renderer>(true)
+            .Where(renderer => renderer is MeshRenderer || renderer is SkinnedMeshRenderer).ToArray();
     }
 
     private void CacheWeaponObjectsFromParent()
@@ -719,6 +720,9 @@ public class CharacterCustomization : MonoBehaviour
             return false;
 
         Transform weaponVisual = FindChildRecursive(weaponRoot, equipment.visualKey);
+        if (weaponVisual == null && (equipment.visualKey == "Hammer_001" || equipment.visualKey == "Hammer_002") &&
+            equipment.definition is WeaponDefinitionSO weapon && weapon.weaponType == WeaponType.Hammer)
+            weaponVisual = FindChildRecursive(weaponRoot, weapon.GetVisualKey(equipment.rarity));
 
         if (weaponVisual == null)
         {

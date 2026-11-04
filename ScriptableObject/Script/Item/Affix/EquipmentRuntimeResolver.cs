@@ -46,6 +46,7 @@ public static class EquipmentRuntimeResolver
                 displayName = generated.generatedName,
                 tier = generated.tier,
                 rarity = generated.rarity,
+                qualityPercent = EquipmentGenerator.GetQualityPercent(definition, generated),
 
                 equipType = definition.equipType,
 
@@ -80,6 +81,7 @@ public static class EquipmentRuntimeResolver
             displayName = definition.itemName,
             tier = definition.tier,
             rarity = EquipmentRarity.Common,
+            qualityPercent = 100,
 
             equipType = definition.equipType,
 

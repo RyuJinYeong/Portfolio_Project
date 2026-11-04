@@ -8,9 +8,21 @@ public abstract class EquipmentDefinitionSO : ItemDefinitionSO
     [Header("Tier")]
     public int tier = 1;
 
+    [Header("Crafting")]
+    public bool canCraft;
+    public List<CraftingMaterialRequirement> craftingMaterials = new();
+    [Min(0)] public int craftingGoldCost = 20;
+
     [Header("Base Stat Modifiers")]
     public CharacterStats statModifiers = new CharacterStats();
     public CharacterSpecialStats specialStatModifiers = new CharacterSpecialStats();
+
+    [Header("Base Stat Quality Range")]
+    public bool useRandomBaseStats;
+    public CharacterStats minBaseStatModifiers = new CharacterStats();
+    public CharacterStats maxBaseStatModifiers = new CharacterStats();
+    public CharacterSpecialStats minBaseSpecialStatModifiers = new CharacterSpecialStats();
+    public CharacterSpecialStats maxBaseSpecialStatModifiers = new CharacterSpecialStats();
 
     [Header("Generation")]
     public bool canGenerateAffix = true;

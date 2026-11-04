@@ -26,6 +26,7 @@ public class MonsterEssenceTraitAppraisalData
 [Serializable]
 public class InventorySlotData
 {
+    public string ownerId;
     public int itemUid;
     public int count;
 
@@ -43,6 +44,9 @@ public class InventorySlotData
     public List<MonsterEssenceTraitAppraisalData> essenceTraitAppraisals = new();
 
     public int skillBookSkillUid;
+    public MaterialInstanceData material;
+    public GeneratedPotionData potion;
+    public bool craftingLocked;
 
     public bool IsGeneratedEquipment()
     {

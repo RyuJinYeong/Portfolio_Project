@@ -1,4 +1,4 @@
-using System.Collections;
+﻿using System.Collections;
 using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
@@ -22,6 +22,7 @@ public class SharedInventoryWindowUI : MonoBehaviour
     public Text legacySelectedCharacterText;
     public Text legacyActionButtonText;
     public Text legacyGoldText;
+    public TMP_Text supplyCountText;
 
     [Header("Buttons")]
     public Button actionButton;
@@ -133,12 +134,13 @@ public class SharedInventoryWindowUI : MonoBehaviour
             }
         }
 
-        occupiedSlotCount = occupiedSlots.Count;
+        int fixedSlots = inventoryType == SharedInventoryType.ExpeditionStorage ? 1 : 0;
+        occupiedSlotCount = occupiedSlots.Count + fixedSlots;
         displayedCapacity = SharedInventoryUtility.GetStorageCapacity(
             playerData,
             inventoryType);
 
-        int viewCount = Mathf.Max(displayedCapacity, occupiedSlotCount);
+        int viewCount = Mathf.Max(displayedCapacity, occupiedSlotCount) - fixedSlots;
 
         if (content != null && itemPrefab != null)
         {
@@ -146,7 +148,7 @@ public class SharedInventoryWindowUI : MonoBehaviour
             {
                 InventoryItemSlotUI view = Instantiate(itemPrefab, content);
                 view.gameObject.SetActive(true);
-                view.Bind(i < occupiedSlotCount ? occupiedSlots[i] : null, OnItemClicked);
+                view.Bind(i < occupiedSlots.Count ? occupiedSlots[i] : null, OnItemClicked);
                 itemViews.Add(view);
             }
         }
@@ -362,19 +364,22 @@ public class SharedInventoryWindowUI : MonoBehaviour
         PlayerData playerData = PlayerManager.Instance != null
             ? PlayerManager.Instance.GetCurrentPlayerData()
             : null;
+        var session = MultiplayerSession.Instance;
+        var shared = session?.InExpedition == true && session.Expedition?.friendly == null ? session.Expedition : null;
+        string supplyOwner = shared?.players?.Find(p => p.host)?.ownerId;
 
         if (titleText != null)
         {
             titleText.text = inventoryType == SharedInventoryType.CompanyStorage
                 ? "Storage"
-                : "원정대 창고";
+                : supplyOwner == null ? "원정대 창고" : "원정대 창고 · 호스트 보급";
         }
 
         if (legacyTitleText != null)
         {
             legacyTitleText.text = inventoryType == SharedInventoryType.CompanyStorage
                 ? "Storage"
-                : "원정대 창고";
+                : supplyOwner == null ? "원정대 창고" : "원정대 창고 · 호스트 보급";
         }
 
         if (itemCountText != null)
@@ -383,10 +388,16 @@ public class SharedInventoryWindowUI : MonoBehaviour
         if (legacyItemCountText != null)
             legacyItemCountText.text = $"  {occupiedSlotCount}/{displayedCapacity}";
 
+        if (supplyCountText != null)
+            supplyCountText.text = supplyOwner != null
+                ? $"{shared.supplies.GetValueOrDefault(supplyOwner)}/{shared.supplyCapacities.GetValueOrDefault(supplyOwner)}"
+                : playerData == null ? "0/20" : $"{playerData.supplies}/{playerData.SupplyCapacity}";
+
         if (legacyGoldText != null)
         {
             legacyGoldText.text = playerData != null
-                ? playerData.gold.ToString("N0")
+                ? (inventoryType == SharedInventoryType.ExpeditionStorage
+                    ? playerData.expeditionGold : playerData.gold).ToString("N0")
                 : "0";
         }
 

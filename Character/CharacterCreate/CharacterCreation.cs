@@ -409,7 +409,7 @@ public class CharacterCreation : MonoBehaviour
                 if (tooltipHandler == null)
                     tooltipHandler = item.AddComponent<TraitTooltipHandler>();
 
-                tooltipHandler.Bind(def);
+                tooltipHandler.Bind(def, runtime);
                 rowIndex++;
             }
 

@@ -24,6 +24,13 @@ public class TownCharacterManagementPanel : MonoBehaviour
     public TMP_InputField renameInput;
     public Button renameButton;
     public GameObject renameDialog;
+    public Button dismissButton;
+    public GameObject dismissDialog;
+    public TMP_Text dismissText;
+    public TMP_Text dismissStatusText;
+    public Button dismissConfirmButton;
+    public Button dismissCancelButton;
+    private string pendingDismissId;
 
     [Header("Revival")]
     public GameObject revivePanel;
@@ -117,6 +124,10 @@ public class TownCharacterManagementPanel : MonoBehaviour
 
     private void OnEnable()
     {
+        if (dismissButton != null) dismissButton.onClick.AddListener(OpenDismiss);
+        if (dismissConfirmButton != null) dismissConfirmButton.onClick.AddListener(ConfirmDismiss);
+        if (dismissCancelButton != null) dismissCancelButton.onClick.AddListener(CancelDismiss);
+        CancelDismiss();
         CancelRevive();
         SharedInventoryUtility.InventoryChanged += RefreshRevival;
         CancelRename();
@@ -126,6 +137,10 @@ public class TownCharacterManagementPanel : MonoBehaviour
 
     private void OnDisable()
     {
+        if (dismissButton != null) dismissButton.onClick.RemoveListener(OpenDismiss);
+        if (dismissConfirmButton != null) dismissConfirmButton.onClick.RemoveListener(ConfirmDismiss);
+        if (dismissCancelButton != null) dismissCancelButton.onClick.RemoveListener(CancelDismiss);
+        CancelDismiss();
         CancelRevive();
         SharedInventoryUtility.InventoryChanged -= RefreshRevival;
         CancelRename();
@@ -510,6 +525,17 @@ public class TownCharacterManagementPanel : MonoBehaviour
     private void RefreshSelectedCharacter()
     {
         CharacterData character = SelectedCharacterData;
+        if (dismissButton != null)
+        {
+            PlayerData player = PlayerManager.Instance.GetCurrentPlayerData();
+            bool hasOtherCharacter = character != null && player?.characterIds?.Exists(
+                id => !string.IsNullOrEmpty(id) && id != character.ID) == true;
+            bool canDismiss = !showingExternalCharacters && !showingExpeditionParty && character != null &&
+                PlayerManager.Instance.CanManageCompany && hasOtherCharacter;
+            dismissButton.interactable = canDismiss;
+            SetText(dismissStatusText, player == null ? "" : $"보유 단원 {player.characterIds.Count} / {player.CharacterCapacity}명" +
+                (character != null && !hasOtherCharacter ? "\n최소 1명은 남아 있어야 합니다." : ""));
+        }
 
         if (selectedPortrait != null)
         {
@@ -542,11 +568,14 @@ public class TownCharacterManagementPanel : MonoBehaviour
         string resourceText = stats != null
             ? $"체력  {character.CurrentHp} / {stats.MaxHp}    " +
               $"지구력  {character.CurrentStamina} / {stats.MaxStamina}    " +
-              $"정신력  {character.CurrentMentality} / {stats.MaxMentality}"
+              $"정신력  {character.CurrentMentality} / {stats.MaxMentality}    포션 내성 {character.PotionTolerance}"
             : "";
 
         if (character != null && showingExternalCharacters)
             resourceText += $"    소속감  {character.Belonging}";
+
+        if (character != null && DispatchSettings.IsDispatched(character.ID))
+            resourceText += "    파견 중 · 귀환 전 이용 불가";
 
         SetText(selectedResourceText, resourceText);
 
@@ -556,6 +585,38 @@ public class TownCharacterManagementPanel : MonoBehaviour
         statsDetailUI?.Refresh(stats);
         RebuildTraitCards(character);
         RebuildSkillCards(character);
+    }
+
+    private void OpenDismiss()
+    {
+        bool eligible = PlayerManager.Instance.TryDismissCharacter(SelectedCharacterData, false, out string message);
+        pendingDismissId = eligible ? SelectedCharacterData.ID : null;
+        SetText(dismissText, message);
+        dismissConfirmButton.interactable = eligible;
+        dismissDialog.SetActive(true);
+        dismissDialog.transform.SetAsLastSibling();
+    }
+
+    private void ConfirmDismiss()
+    {
+        if (pendingDismissId == null || pendingDismissId != SelectedCharacterData?.ID) { CancelDismiss(); return; }
+        if (!PlayerManager.Instance.TryDismissCharacter(SelectedCharacterData, true, out string message))
+        {
+            SetText(dismissText, message);
+            dismissConfirmButton.interactable = false;
+            return;
+        }
+        inventoryUIController?.CloseAll();
+        inventoryUIController?.SetSelectedCharacter(null);
+        CancelDismiss();
+        RebuildFromPool();
+        SetText(dismissStatusText, message);
+    }
+
+    private void CancelDismiss()
+    {
+        pendingDismissId = null;
+        if (dismissDialog != null) dismissDialog.SetActive(false);
     }
 
     private bool IsRevivalRequired(CharacterData character)

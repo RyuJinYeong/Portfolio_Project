@@ -4,6 +4,119 @@ using UnityEngine;
 
 public static class StatusEffectProcessor
 {
+    public static bool AddExpeditionStatus(ActiveQuestRuntime runtime, int statusId, int stacks)
+    {
+        var definition = GameDataRegistry.Instance?.GetStatusEffect(statusId);
+        if (runtime == null || stacks <= 0 || definition == null ||
+            definition.durationType != StatusDurationType.Expedition ||
+            definition.effectType != StatusEffectType.ExpeditionModifier) return false;
+        runtime.expeditionStatuses ??= new();
+        var effect = runtime.expeditionStatuses.Find(s => s != null && s.statusEffectId == statusId);
+        if (effect == null)
+        {
+            effect = new StatusEffectRuntimeData { statusEffectId = statusId };
+            runtime.expeditionStatuses.Add(effect);
+        }
+        effect.stack = definition.maxStack > 0 ? Mathf.Min(definition.maxStack, effect.stack + stacks) : effect.stack + stacks;
+        return true;
+    }
+
+    public static IEnumerable<StatusEffectRuntimeData> GetExpeditionStatuses(CharacterData character)
+    {
+        var runtime = QuestManager.Instance?.active;
+        if (character == null || runtime == null || runtime.greed?.settled == true) yield break;
+        GreedDungeon.MigratePenalties(runtime);
+        bool ally = runtime.partyCharacterIds?.Contains(character.ID) == true;
+        bool enemy = !ally && !character.IsMine && character.monsterRoleId > 0;
+        if (!ally && !enemy) yield break;
+        var condition = runtime.greed == null && !runtime.stageConditionRemoved && runtime.def != null
+            ? GameDataRegistry.Instance?.GetStatusEffect(runtime.def.stageConditionId) : null;
+        if (condition?.durationType == StatusDurationType.Expedition &&
+            condition.effectType == StatusEffectType.ExpeditionModifier &&
+            (condition.expeditionTargetsBothSides || condition.expeditionTargetsEnemies == enemy))
+            yield return new StatusEffectRuntimeData
+            {
+                statusEffectId = condition.id,
+                stack = Mathf.Max(1, runtime.def.stageConditionStacks)
+            };
+        foreach (var effect in runtime.expeditionStatuses ?? new())
+        {
+            if (effect == null || effect.stack <= 0) continue;
+            var definition = GameDataRegistry.Instance?.GetStatusEffect(effect.statusEffectId);
+            if (definition?.durationType == StatusDurationType.Expedition &&
+                definition.effectType == StatusEffectType.ExpeditionModifier &&
+                (definition.expeditionTargetsBothSides || definition.expeditionTargetsEnemies == enemy))
+                yield return effect;
+        }
+    }
+
+    public static void ApplyExpeditionStats(CharacterData character)
+    {
+        if (character?.FinalStats == null) return;
+        var flat = new CharacterStats();
+        var percent = new CharacterStats();
+        bool changed = false;
+        foreach (var effect in GetExpeditionStatuses(character))
+        {
+            var definition = GameDataRegistry.Instance.GetStatusEffect(effect.statusEffectId);
+            flat += definition.expeditionFlatStats?.ShiftOperator(effect.stack - 1);
+            percent += definition.expeditionPercentStats?.ShiftOperator(effect.stack - 1);
+            changed = true;
+        }
+        if (!changed) return;
+        var before = character.FinalStats;
+        var stats = before.Copy();
+        CharacterData.ApplyPercentageStats(stats, percent);
+        stats += flat;
+        stats.ClampNonNegative();
+        stats.MaxHp = Mathf.Max(1, stats.MaxHp);
+        stats.MaxMentality = Mathf.Max(1, stats.MaxMentality);
+        stats.MaxStamina = Mathf.Max(1, stats.MaxStamina);
+        stats.SlashResistance = Mathf.Min(Mathf.Max(90, before.SlashResistance), stats.SlashResistance);
+        stats.PierceResistance = Mathf.Min(Mathf.Max(90, before.PierceResistance), stats.PierceResistance);
+        stats.SmashResistance = Mathf.Min(Mathf.Max(90, before.SmashResistance), stats.SmashResistance);
+        stats.FireResistance = Mathf.Min(Mathf.Max(90, before.FireResistance), stats.FireResistance);
+        stats.IceResistance = Mathf.Min(Mathf.Max(90, before.IceResistance), stats.IceResistance);
+        stats.LightningResistance = Mathf.Min(Mathf.Max(90, before.LightningResistance), stats.LightningResistance);
+        character.FinalStats = stats;
+    }
+
+    public static int ExpeditionRecoveryPercent(CharacterData character, bool potion, bool hp)
+    {
+        int healing = 100, effects = 100;
+        foreach (var effect in GetExpeditionStatuses(character))
+        {
+            var definition = GameDataRegistry.Instance.GetStatusEffect(effect.statusEffectId);
+            healing += definition.hpRecoveryPercentPerStack * effect.stack;
+            effects += definition.potionEffectPercentPerStack * effect.stack;
+        }
+        int percent = (hp ? Mathf.Max(0, healing) : 100) * (potion ? Mathf.Max(0, effects) : 100) / 100;
+        return potion && character?.HasTraitFlag(TraitSpecialFlag.PoorAbsorption) == true
+            ? percent * 70 / 100 : percent;
+    }
+
+    public static string ExpeditionEffectText(StatusEffectDefinitionSO definition, int stacks) =>
+        !string.IsNullOrEmpty(definition.expeditionEffectFormat)
+            ? definition.expeditionEffectFormat.Replace("{0}", stacks.ToString())
+            : $"{definition.statusName} {stacks}중첩";
+
+    public const int PoisonStatusId = 3001;
+
+    public static int ApplyPoisonAttempts(CharacterData source, CharacterData target, SkillDefinitionSO skill, StatusEffectApplyData effect)
+    {
+        if (effect == null || effect.statusEffectId != PoisonStatusId || target == null ||
+            !target.IsAlive || target.CurrentHp <= 0 || !CanApplyStatus(target, PoisonStatusId)) return 0;
+        int applied = 0;
+        var single = new StatusEffectApplyData { statusEffectId = PoisonStatusId, stackAmount = 1 };
+        for (int i = 0; i < Mathf.Max(1, effect.stackAmount); i++)
+            if (StatusEffectCalculator.RollStatusApply(source, target, skill, effect, Random.Range(1, 101)))
+            {
+                ApplyStatus(target, single, source?.ID, source);
+                applied++;
+            }
+        return applied;
+    }
+
     public static void ApplyStatus(CharacterData target, StatusEffectApplyData applyData, string sourceCharacterId = null, CharacterData source = null)
     {
         if (target == null || applyData == null)
@@ -13,6 +126,17 @@ public static class StatusEffectProcessor
 
         if (def == null || !CanApplyStatus(target, def.id))
             return;
+
+        if (def.id == PoisonStatusId)
+        {
+            target.PotionPoisons ??= new List<PotionPoisonData>();
+            target.PotionPoisons.Add(new PotionPoisonData
+            {
+                stack = Mathf.Max(1, applyData.stackAmount), sourceCharacterId = sourceCharacterId
+            });
+            SyncPoisonStatus(target);
+            return;
+        }
 
         if (target.StatusEffects == null)
             target.StatusEffects = new List<StatusEffectRuntimeData>();
@@ -94,12 +218,63 @@ public static class StatusEffectProcessor
             });
     }
 
+    public static int GetPoisonStack(CharacterData target) => (int)System.Math.Min(int.MaxValue,
+        target?.PotionPoisons?.Where(poison => poison != null && poison.stack > 0).Sum(poison => (long)poison.stack) ?? 0L);
+
+    public static void SyncPoisonStatus(CharacterData target)
+    {
+        if (target == null) return;
+        target.PotionPoisons?.RemoveAll(poison => poison == null || (poison.stack <= 0 && (poison.damage <= 0 || poison.rounds <= 0)));
+        if (target.PotionPoisons == null || target.PotionPoisons.Count == 0)
+        {
+            target.StatusEffects?.RemoveAll(status => status != null && status.statusEffectId == PoisonStatusId);
+            return;
+        }
+        target.StatusEffects ??= new List<StatusEffectRuntimeData>();
+        var runtime = target.StatusEffects.FirstOrDefault(status => status != null && status.statusEffectId == PoisonStatusId);
+        if (runtime == null)
+        {
+            runtime = new StatusEffectRuntimeData { statusEffectId = PoisonStatusId };
+            target.StatusEffects.Add(runtime);
+        }
+        runtime.stack = (int)System.Math.Min(int.MaxValue, target.PotionPoisons.Sum(poison => (long)Mathf.Max(1, poison.stack)));
+        runtime.remainingRounds = target.PotionPoisons.Max(poison => poison.rounds);
+        runtime.damageStacks = target.PotionPoisons.Select(poison => new StatusEffectStackData
+        {
+            stack = Mathf.Max(1, poison.stack), damagePerStack = poison.stack > 0 ? 0 : poison.damage,
+            sourceCharacterId = poison.sourceCharacterId
+        }).ToList();
+    }
+
     public static void ApplyTurnEffects(CharacterManager targetManager)
     {
         if (targetManager == null || targetManager.character == null)
             return;
 
         CharacterData target = targetManager.character;
+        int poisonStack = GetPoisonStack(target);
+        if (poisonStack > 0 && target.IsAlive && target.CurrentHp > 0)
+        {
+            var sourceId = target.PotionPoisons.LastOrDefault(poison => poison != null && poison.stack > 0)?.sourceCharacterId;
+            int damage = (int)System.Math.Min(int.MaxValue, System.Math.Max(1L, (long)target.CurrentHp * poisonStack * 2 / 100));
+            ApplyFixedDamage(targetManager, damage, "중독");
+            target.PotionPoisons.First(poison => poison != null && poison.stack > 0).stack--;
+            if (!target.IsAlive && !string.IsNullOrEmpty(sourceId))
+                GameManager.Instance?.GetAllCharacters()
+                    .Find(manager => manager != null && manager.character.ID == sourceId)?.RecoverOnKill(target, true);
+        }
+        if (target.PotionPoisons != null)
+        {
+            foreach (var poison in target.PotionPoisons.ToList())
+            {
+                if (!target.IsAlive) break;
+                if (poison == null || poison.stack > 0 || poison.rounds <= 0) continue;
+                ApplyFixedDamage(targetManager, poison.damage, "기존 포션 중독");
+                poison.rounds--;
+            }
+            target.PotionPoisons.RemoveAll(poison => poison == null || (poison.stack <= 0 && poison.rounds <= 0));
+        }
+        SyncPoisonStatus(target);
 
         if (target.StatusEffects == null)
             return;
@@ -235,7 +410,8 @@ public static class StatusEffectProcessor
                 GameDataRegistry.Instance.GetStatusEffect(
                     runtime.statusEffectId);
 
-            if (def != null && (IsCounterImmunity(def.effectType) || def.effectType == StatusEffectType.TurnDamage))
+            if (def != null && (IsCounterImmunity(def.effectType) || def.effectType == StatusEffectType.TurnDamage ||
+                def.effectType == StatusEffectType.Poison))
                 continue;
             if (def != null && def.remainingRoundsOnApply > 0)
             {
@@ -383,6 +559,18 @@ public static class StatusEffectProcessor
 
         if (removeConsumedStacks)
         {
+            if (statusEffectId == PoisonStatusId && target.PotionPoisons != null)
+            {
+                int poisonRemaining = consumeAmount;
+                while (poisonRemaining > 0 && target.PotionPoisons.Count > 0)
+                {
+                    var poison = target.PotionPoisons[0];
+                    int removed = Mathf.Min(poisonRemaining, Mathf.Max(1, poison.stack));
+                    poisonRemaining -= removed;
+                    poison.stack -= removed;
+                    if (poison.stack <= 0) target.PotionPoisons.RemoveAt(0);
+                }
+            }
             int remaining = consumeAmount;
             if (runtime.damageStacks != null)
             {
@@ -400,6 +588,8 @@ public static class StatusEffectProcessor
 
             if (runtime.stack <= 0)
                 target.StatusEffects.Remove(runtime);
+            if (statusEffectId == PoisonStatusId)
+                SyncPoisonStatus(target);
         }
 
         return consumeAmount;

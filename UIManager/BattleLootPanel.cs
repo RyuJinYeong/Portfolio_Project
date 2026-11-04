@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
@@ -351,7 +351,7 @@ public class BattleLootPanel : MonoBehaviour
         List<InventorySlotData> storage = SharedInventoryUtility.GetStorage(
             playerData,
             SharedInventoryType.ExpeditionStorage);
-        int occupied = CountOccupiedSlots(storage);
+        int occupied = CountOccupiedSlots(storage) + 1;
         int capacity = SharedInventoryUtility.GetStorageCapacity(
             playerData,
             SharedInventoryType.ExpeditionStorage);
@@ -450,6 +450,8 @@ public class BattleLootPanel : MonoBehaviour
         if (slot.IsGeneratedEquipment())
             EquipmentInstanceRepository.PromoteRuntimeToPlayer(slot.equipmentInstanceId);
 
+        if (GreedDungeon.IsActive)
+            QuestManager.Instance.active.greed.pendingLoot.RemoveAll(s => s.equipmentInstanceId == slot.equipmentInstanceId);
         return true;
     }
 
@@ -511,6 +513,11 @@ public class BattleLootPanel : MonoBehaviour
         }
 
         remainingLoot.Clear();
+        if (GreedDungeon.IsActive)
+        {
+            QuestManager.Instance.active.greed.pendingLoot.Clear();
+            QuestManager.Instance.CompleteCurrentRouteNode();
+        }
         InventoryItemTooltipUI.Instance?.Hide();
         UIManager.Instance?.CloseInventoryItemActionMenu();
         if (!settledRewardMode) SharedInventoryUtility.SaveChanges();

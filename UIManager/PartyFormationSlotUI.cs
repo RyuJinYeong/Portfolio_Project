@@ -10,6 +10,9 @@ public class PartyFormationSlotUI : MonoBehaviour
     public TMP_Text emptyText;
     public TMP_Text rowText;
     public Button rowButton;
+    public Button laneButton;
+    public TMP_Text laneText;
+    private Action<int> laneToggleRequested;
     public Button equipmentButton;
     public Button removeButton;
 
@@ -24,12 +27,15 @@ public class PartyFormationSlotUI : MonoBehaviour
         bool isFront,
         Action<int> onRemove,
         Action<int> onToggleRow,
-        Action<int> onOpenEquipment)
+        Action<int> onOpenEquipment,
+        int formationLane = -1,
+        Action<int> onToggleLane = null)
     {
         slotIndex = index;
         removeRequested = onRemove;
         rowToggleRequested = onToggleRow;
         equipmentRequested = onOpenEquipment;
+        laneToggleRequested = onToggleLane;
 
         bool occupied = character != null;
 
@@ -67,6 +73,8 @@ public class PartyFormationSlotUI : MonoBehaviour
         if (removeButton != null)
             removeButton.gameObject.SetActive(occupied);
 
+        if (laneText != null) laneText.text = formationLane >= 0 ? $"{formationLane + 1}행" : "자동 배치";
+        if (laneButton != null) laneButton.gameObject.SetActive(occupied);
         WireButtons();
     }
 
@@ -78,6 +86,7 @@ public class PartyFormationSlotUI : MonoBehaviour
     private void WireButtons()
     {
         UnwireButtons();
+        if (laneButton != null) laneButton.onClick.AddListener(ToggleLane);
 
         if (rowButton != null)
             rowButton.onClick.AddListener(ToggleRow);
@@ -91,6 +100,7 @@ public class PartyFormationSlotUI : MonoBehaviour
 
     private void UnwireButtons()
     {
+        if (laneButton != null) laneButton.onClick.RemoveListener(ToggleLane);
         if (rowButton != null)
             rowButton.onClick.RemoveListener(ToggleRow);
 
@@ -100,6 +110,8 @@ public class PartyFormationSlotUI : MonoBehaviour
         if (removeButton != null)
             removeButton.onClick.RemoveListener(Remove);
     }
+
+    private void ToggleLane() => laneToggleRequested?.Invoke(slotIndex);
 
     private void ToggleRow()
     {
