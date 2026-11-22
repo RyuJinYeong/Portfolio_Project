@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
@@ -15,6 +15,13 @@ public class BattleLootPanel : MonoBehaviour
     public Text legacyTitleText;
     public BattleLootPickupMessageUI pickupMessagePrefab;
 
+    [SerializeField] private GameObject splitLayout;
+    [SerializeField] private GameObject[] singlePaneElements;
+    [SerializeField] private RectTransform splitLootContent, splitBagContent;
+    [SerializeField] private TMP_Text splitLootTitle, splitBagTitle;
+    [SerializeField] private Button splitCollectButton, splitCloseButton;
+    private bool SplitOpen => splitLayout != null && splitLayout.activeSelf;
+
     private readonly List<InventorySlotData> remainingLoot = new();
     private readonly List<InventoryItemSlotUI> itemViews = new();
     private Action completed;
@@ -23,7 +30,6 @@ public class BattleLootPanel : MonoBehaviour
     private bool returnToTownAfterLoot;
     private bool preparingReturn;
     private int acquiredGold;
-    private BattleLootPickupMessageUI activePickupMessage;
     private bool sharedDecisionMode;
     private bool settledRewardMode;
 
@@ -69,6 +75,16 @@ public class BattleLootPanel : MonoBehaviour
             if (settledRewardMode) OnPrimaryButton();
             else Finish(true);
         });
+        if (splitCollectButton != null)
+        {
+            splitCollectButton.onClick.RemoveListener(OnPrimaryButton);
+            splitCollectButton.onClick.AddListener(OnPrimaryButton);
+        }
+        if (splitCloseButton != null)
+        {
+            splitCloseButton.onClick.RemoveAllListeners();
+            splitCloseButton.onClick.AddListener(() => Finish(true));
+        }
         if (collectAllButton != null) collectAllButton.interactable = true;
         if (closeButton != null) closeButton.interactable = true;
 
@@ -93,6 +109,11 @@ public class BattleLootPanel : MonoBehaviour
         ClearViews();
         remainingLoot.Clear();
         sharedDecisionMode = true;
+        if (splitLayout != null)
+        {
+            splitLayout.SetActive(false);
+            foreach (var element in singlePaneElements) element.SetActive(true);
+        }
         finishing = false;
         showingExpeditionStorage = false;
         preparingReturn = false;
@@ -157,21 +178,27 @@ public class BattleLootPanel : MonoBehaviour
         if (content == null || itemPrefab == null)
             return;
 
-        IReadOnlyList<InventorySlotData> slots = GetDisplayedSlots();
+        if (SplitOpen)
+        {
+            Populate(splitLootContent, remainingLoot, CollectOne);
+            Populate(splitBagContent, GetDisplayedSlots(), OnExpeditionStorageItemClicked);
+            return;
+        }
+        Populate(content, GetDisplayedSlots(), sharedDecisionMode ? null :
+            showingExpeditionStorage ? (Action<InventorySlotData, int>)OnExpeditionStorageItemClicked : CollectOne);
+    }
+
+    private void Populate(RectTransform container, IReadOnlyList<InventorySlotData> slots, Action<InventorySlotData, int> onClick)
+    {
 
         foreach (InventorySlotData slot in slots)
         {
             if (slot == null || slot.itemUid <= 0 || slot.count <= 0)
                 continue;
 
-            InventoryItemSlotUI view = Instantiate(itemPrefab, content);
+            InventoryItemSlotUI view = Instantiate(itemPrefab, container);
             view.gameObject.SetActive(true);
-            if (sharedDecisionMode)
-                view.Bind(slot);
-            else
-                view.Bind(slot, showingExpeditionStorage
-                    ? (Action<InventorySlotData, int>)OnExpeditionStorageItemClicked
-                    : CollectOne);
+            view.Bind(slot, onClick);
             itemViews.Add(view);
         }
     }
@@ -204,7 +231,7 @@ public class BattleLootPanel : MonoBehaviour
             return;
         }
 
-        ShowPickupMessage(slot);
+        UIManager.Instance?.ShowItemPickup(slot);
         remainingLoot.Remove(slot);
 
         if (remainingLoot.Count == 0)
@@ -215,7 +242,7 @@ public class BattleLootPanel : MonoBehaviour
 
     private void OnPrimaryButton()
     {
-        if (showingExpeditionStorage)
+        if (showingExpeditionStorage && !SplitOpen)
         {
             if (preparingReturn && remainingLoot.Count == 0)
             {
@@ -234,7 +261,7 @@ public class BattleLootPanel : MonoBehaviour
         {
             if (Collect(slot))
             {
-                ShowPickupMessage(slot);
+                UIManager.Instance?.ShowItemPickup(slot);
                 remainingLoot.Remove(slot);
             }
         }
@@ -355,6 +382,22 @@ public class BattleLootPanel : MonoBehaviour
         int capacity = SharedInventoryUtility.GetStorageCapacity(
             playerData,
             SharedInventoryType.ExpeditionStorage);
+        if (!settledRewardMode && remainingLoot.Count > 0 && occupied >= capacity)
+            showingExpeditionStorage = true;
+        bool split = !settledRewardMode && showingExpeditionStorage && remainingLoot.Count > 0 && splitLayout != null;
+        if (splitLayout != null)
+        {
+            splitLayout.SetActive(split);
+            foreach (var element in singlePaneElements) element.SetActive(!split);
+        }
+        if (split)
+        {
+            splitLootTitle.text = $"남은 전리품  {remainingLoot.Count}개" +
+                (acquiredGold > 0 ? $"  ·  +{acquiredGold:N0} G" : "");
+            splitBagTitle.text = $"원정대 가방  {occupied} / {capacity}칸";
+            SetButtonText(splitCloseButton, preparingReturn ? "포기하고 복귀" : "전리품 포기");
+        }
+
         string title = showingExpeditionStorage
             ? $"원정대 보관함 {occupied}/{capacity}  ·  좌클릭 대상 선택  ·  우클릭 메뉴"
             : acquiredGold > 0
@@ -463,31 +506,6 @@ public class BattleLootPanel : MonoBehaviour
         return slots.ring2Uid <= 0 ? 2 : 1;
     }
 
-    private void ShowPickupMessage(InventorySlotData slot)
-    {
-        if (slot == null || pickupMessagePrefab == null)
-            return;
-
-        if (activePickupMessage == null)
-        {
-            Canvas canvas = GetComponentInParent<Canvas>()?.rootCanvas;
-            Transform parent = canvas != null ? canvas.transform : transform.parent;
-            activePickupMessage = Instantiate(pickupMessagePrefab, parent);
-            activePickupMessage.name = "BattleLootPickupMessages";
-
-            if (activePickupMessage.transform is RectTransform rectTransform)
-            {
-                rectTransform.anchorMin = Vector2.zero;
-                rectTransform.anchorMax = Vector2.one;
-                rectTransform.offsetMin = Vector2.zero;
-                rectTransform.offsetMax = Vector2.zero;
-                rectTransform.localScale = Vector3.one;
-            }
-        }
-
-        activePickupMessage.ShowItem(slot);
-    }
-
     private void Finish(bool confirmReturn = false)
     {
         if (finishing)
@@ -533,8 +551,9 @@ public class BattleLootPanel : MonoBehaviour
     {
         foreach (InventoryItemSlotUI view in itemViews)
         {
-            if (view != null)
-                Destroy(view.gameObject);
+            if (view == null) continue;
+            view.gameObject.SetActive(false);
+            Destroy(view.gameObject);
         }
 
         itemViews.Clear();

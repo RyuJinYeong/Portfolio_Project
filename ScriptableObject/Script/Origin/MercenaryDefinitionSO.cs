@@ -23,6 +23,8 @@ public class MercenaryDefinitionSO : ScriptableObject
     [Header("Random Skill")]
     public List<int> randomSkillPool = new();
     public int randomSkillCount;
+    [Range(0, 100)] public int randomSkillChance = 100;
+    [Range(0, 100)] public int additionalRandomSkillChance = 100;
 
     [Header("Random Equipment")]
     public List<EquipmentSpawnData> randomEquipmentPool = new();

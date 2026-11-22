@@ -1,4 +1,4 @@
-﻿using Newtonsoft.Json;
+using Newtonsoft.Json;
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -189,6 +189,25 @@ public class PlayerManager : MonoBehaviour
         TrySavePlayerData();
     }
 
+    internal bool TrySaveInventoryChange(CharacterData character)
+    {
+        if (character == null || string.IsNullOrEmpty(character.ID) || MultiplayerSession.Instance?.InExpedition == true)
+            return TrySavePlayerData();
+        if (!localSaveLoaded || localSave?.characters == null || suppressRemotePersistence) return false;
+        bool existed = localSave.characters.TryGetValue(character.ID, out var before);
+        localSave.characters[character.ID] = SaveMapper.ToDto(character);
+        if (!TrySavePlayerData())
+        {
+            if (existed) localSave.characters[character.ID] = before;
+            else localSave.characters.Remove(character.ID);
+            return false;
+        }
+        if (character.IsAlive) livingCharacterIds.Add(character.ID);
+        else livingCharacterIds.Remove(character.ID);
+        MultiplayerSession.Instance?.RefreshSavedCharacter(character);
+        return true;
+    }
+
     internal bool TrySavePlayerData()
     {
         if (suppressRemotePersistence)
@@ -266,7 +285,7 @@ public class PlayerManager : MonoBehaviour
         return true;
     }
 
-    public bool TryStartDispatch(string missionId, int tier, int difficultyIndex, List<string> ids, out string message)
+    public bool TryStartDispatch(string missionId, int tier, int difficultyIndex, List<string> ids, out string message, bool repeat = false)
     {
         if (!PreviewDispatch(missionId, tier, difficultyIndex, ids, out float expertise, out int cost, out message)) return false;
         var settings = DispatchSettings.Current;
@@ -283,7 +302,7 @@ public class PlayerManager : MonoBehaviour
                 id = Guid.NewGuid().ToString("N"), missionId = mission.id, title = mission.title, tier = tier, difficulty = difficultyIndex,
                 characterIds = new List<string>(ids),
                 characterNames = ids.Select(id => CharacterPoolManager.Instance.Get(id).character.Name).ToList(),
-                expertise = expertise, requirement = required, cost = cost,
+                expertise = expertise, requirement = required, cost = cost, repeat = repeat,
                 requiredNodes = Mathf.Max(1, settings.requiredNodes),
                 creditedNodes = DispatchSettings.CompletedKeys(SharedCheckpoint?.runtime).ToList(),
                 bonusChance = DispatchSettings.BonusChance(expertise, required)
@@ -316,6 +335,7 @@ public class PlayerManager : MonoBehaviour
         message = "파견 상태가 변경되었습니다.";
         if (!Enum.IsDefined(typeof(DispatchAction), action) || record == null || (action == DispatchAction.Return && (!record.Complete || record.returned)) ||
             (action == DispatchAction.Claim && !record.returned) ||
+            (action == DispatchAction.StopRepeat && (!record.repeat || record.Complete)) ||
             (action == DispatchAction.Cancel && record.Complete)) return false;
         var previous = localSave;
         var previousRecords = currentPlayerData.dispatches;
@@ -333,7 +353,9 @@ public class PlayerManager : MonoBehaviour
                     var character = CharacterPoolManager.Instance?.Get(characterId)?.character;
                     if (character == null) throw new InvalidOperationException("단원 정보를 불러오지 못했습니다.");
                     belonging.Add((character, character.Belonging, character.BelongingRemainder, character.LastBelongingMissionId));
-                    ProgressionRules.GrantMissionBelonging(character, true, true, missionId: record.id);
+                    int runs = Mathf.Max(1, record.completedRuns);
+                    for (int run = 0; run < runs && character.Belonging < 100; run++)
+                        ProgressionRules.GrantMissionBelonging(character, true, true, missionId: run == 0 ? record.id : $"{record.id}:{run}");
                     changed.Add(character);
                 }
                 record.returned = true;
@@ -341,17 +363,38 @@ public class PlayerManager : MonoBehaviour
             else if (action == DispatchAction.Claim)
             {
                 var storage = (previousStorage ?? new List<InventorySlotData>()).Select(SharedInventoryUtility.CloneInventorySlot).ToList();
-                foreach (var reward in record.rewards)
-                    if (!SharedInventoryUtility.AddCraftedSlot(storage, reward))
-                        throw new InvalidOperationException("보상 재료를 확인할 수 없습니다.");
-                if (storage.Count(s => s != null && s.itemUid > 0 && s.count > 0) > currentPlayerData.CompanyStorageCapacity)
+                currentPlayerData.accountStorage = storage;
+                int received = 0;
+                foreach (var rewards in new[] { record.bankedRewards, record.rewards })
                 {
+                    if (rewards == null) continue;
+                    for (int i = 0; i < rewards.Count;)
+                    {
+                        if (SharedInventoryUtility.AddCraftedSlot(storage, rewards[i]))
+                        {
+                            rewards.RemoveAt(i);
+                            received++;
+                        }
+                        else i++;
+                    }
+                }
+                if (received == 0 || (record.completedRuns <= 1 && record.rewards.Count > 0))
+                {
+                    currentPlayerData.accountStorage = previousStorage;
                     currentPlayerData.dispatches = previousRecords;
-                    message = "창고 공간이 부족합니다. 단원은 귀환했으며 보상은 수령할 때까지 보관됩니다.";
+                    message = "창고 공간을 확보한 뒤 보상을 수령해 주세요.";
                     return false;
                 }
-                currentPlayerData.accountStorage = storage;
-                currentPlayerData.dispatches.Remove(record);
+                if ((record.bankedRewards?.Count ?? 0) == 0 && record.rewards.Count == 0)
+                    currentPlayerData.dispatches.Remove(record);
+            }
+            else if (action == DispatchAction.StopRepeat)
+                record.repeat = false;
+            else if (record.completedRuns > 0)
+            {
+                record.repeat = false;
+                record.progress = record.requiredNodes;
+                record.rewards.Clear();
             }
             else currentPlayerData.dispatches.Remove(record);
             localSave = GreedDungeon.Copy(previous);
@@ -376,32 +419,58 @@ public class PlayerManager : MonoBehaviour
         }
         SharedInventoryUtility.NotifyInventoryChanged();
         message = action == DispatchAction.Return ? "단원이 귀환했습니다. 보상을 수령해 주세요." :
-            action == DispatchAction.Claim ? "보상을 창고에 넣었습니다." : "파견을 취소했습니다. 비용은 반환되지 않습니다.";
+            action == DispatchAction.StopRepeat ? "이번 회차가 끝나면 귀환 대기로 전환됩니다." :
+            action == DispatchAction.Claim ? (currentPlayerData.dispatches.Contains(record)
+                ? "창고에 들어가는 보상을 수령했습니다. 남은 보상은 보관됩니다." : "보상을 창고에 넣었습니다.") :
+            "현재 회차를 취소했습니다. 비용은 반환되지 않습니다.";
         return true;
     }
 
-    internal bool AdvanceDispatches(ActiveQuestRuntime runtime, bool shared = false)
+    internal bool AdvanceDispatches(ActiveQuestRuntime runtime, out int repeatCost, bool shared = false)
     {
+        repeatCost = 0;
         if (!localSaveLoaded || localSave?.player == null) return false;
         var source = shared ? localSave.player.dispatches : currentPlayerData?.dispatches;
         if (source == null || !source.Any(d => d != null && !d.Complete)) return true;
+        var previous = localSave.player;
         var records = GreedDungeon.Copy(source);
+        int spent = 0;
+        int availableGold = currentPlayerData.gold;
+        if (shared) availableGold = Mathf.Min(availableGold, previous.gold);
         bool changed = false;
-        foreach (var record in records.Where(d => d != null && !d.Complete))
+        try
+        {
             foreach (string key in DispatchSettings.CompletedKeys(runtime))
-                if (!record.Complete && !record.creditedNodes.Contains(key))
+            {
+                foreach (var record in records)
                 {
+                    if (record == null || record.Complete || record.creditedNodes.Contains(key)) continue;
                     record.creditedNodes.Add(key);
                     record.progress++;
                     changed = true;
+                    if (!record.Complete) continue;
+                    record.completedRuns++;
+                    if (!record.repeat) continue;
+                    var settings = DispatchSettings.Current;
+                    var mission = settings?.missions.Find(m => m.id == record.missionId);
+                    if (record.cost < 0 || record.cost > availableGold - spent || mission == null ||
+                        record.difficulty < 0 || record.difficulty >= settings.difficulties.Count)
+                    {
+                        record.repeat = false;
+                        record.repeatStopReason = record.cost > availableGold - spent ? "반복 중지 · 금고 부족" : "반복 중지 · 의뢰 변경";
+                        continue;
+                    }
+                    var nextRewards = settings.RollRewards(mission, settings.difficulties[record.difficulty], record.tier, record.bonusChance);
+                    (record.bankedRewards ??= new()).AddRange(record.rewards);
+                    record.rewards = nextRewards;
+                    record.progress = 0;
+                    spent += record.cost;
                 }
-        if (!changed) return true;
-        var previous = localSave.player;
-        try
-        {
+            }
+            if (!changed) return true;
             localSave.player = GreedDungeon.Copy(previous);
             localSave.player.dispatches = records;
-            if (!shared) currentPlayerData.dispatches = GreedDungeon.Copy(records);
+            if (spent > 0) localSave.player.gold = (shared ? previous.gold : currentPlayerData.gold) - spent;
             WriteLocalSave();
         }
         catch (Exception e)
@@ -411,6 +480,8 @@ public class PlayerManager : MonoBehaviour
             return false;
         }
         currentPlayerData.dispatches = GreedDungeon.Copy(records);
+        currentPlayerData.gold -= spent;
+        repeatCost = spent;
         return true;
     }
 
@@ -460,7 +531,7 @@ public class PlayerManager : MonoBehaviour
             player.facilityLevels = new[] { player.GetFacilityLevel(CompanyFacilityType.Storage),
                 player.GetFacilityLevel(CompanyFacilityType.Quarters), player.GetFacilityLevel(CompanyFacilityType.QuestOffice),
                 player.GetFacilityLevel(CompanyFacilityType.Recruitment), player.GetFacilityLevel(CompanyFacilityType.Dispatch),
-                player.GetFacilityLevel(CompanyFacilityType.SupplyPouch) };
+                player.GetFacilityLevel(CompanyFacilityType.SupplyPouch), player.GetFacilityLevel(CompanyFacilityType.ExpeditionBag) };
             player.facilityLevels[(int)type] = level + 1;
             player.gold -= next.goldCost;
             int remaining = next.materialCount;
@@ -561,11 +632,13 @@ public class PlayerManager : MonoBehaviour
     public bool TryDismissCharacter(CharacterData character, bool confirm, out string message)
     {
         PlayerData player = currentPlayerData;
+        bool isMissing = character != null && player?.missingCharacterIds?.Contains(character.ID) == true;
         message = "마을에서 보유 단원을 선택해 주세요.";
-        if (!CanManageCompany || character == null || player.characterIds?.Contains(character.ID) != true)
+        if (!CanManageCompany || character == null || (!isMissing && player.characterIds?.Contains(character.ID) != true))
             return false;
         message = "용병단에는 최소 1명의 캐릭터가 남아 있어야 합니다. 마지막 단원은 해고할 수 없습니다.";
-        if (!player.characterIds.Exists(id => !string.IsNullOrEmpty(id) && id != character.ID))
+        if (!player.characterIds.Exists(id => !string.IsNullOrEmpty(id) && id != character.ID) &&
+            !(isMissing && player.missingCharacterIds.Exists(id => !string.IsNullOrEmpty(id) && id != character.ID)))
             return false;
         if (player.dispatches?.Any(d => !d.returned) == true && DispatchSettings.IsAvailable(player, character) &&
             !player.characterIds.Any(id => id != character.ID && DispatchSettings.IsAvailable(player, CharacterPoolManager.Instance?.Get(id)?.character)))
@@ -573,9 +646,8 @@ public class PlayerManager : MonoBehaviour
             message = "파견 중에는 출전 가능한 단원을 최소 1명 남겨야 합니다.";
             return false;
         }
-        message = "파견·실종·부활 대기·보관 원정 참가 중인 단원은 해고할 수 없습니다.";
-        if (DispatchSettings.IsDispatched(character.ID) || !character.IsAlive || player.missingCharacterIds?.Contains(character.ID) == true ||
-            player.revivalRequiredCharacterIds?.Contains(character.ID) == true ||
+        message = "파견·보관 원정 참가 중인 단원은 해고할 수 없습니다.";
+        if (DispatchSettings.IsDispatched(character.ID) ||
             MultiplayerSession.Instance?.IsExpeditionCharacterLocked(character.ID) == true)
             return false;
         var equipment = new List<InventorySlotData>();
@@ -587,6 +659,7 @@ public class PlayerManager : MonoBehaviour
         }
         var secondRing = SharedInventoryUtility.GetEquippedSlot(character.EquipmentSlots, EquipmentType.Ring, 2);
         if (secondRing != null) equipment.Add(secondRing);
+        if (isMissing) equipment.Clear();
         int occupied = player.accountStorage?.FindAll(slot => slot != null && slot.itemUid > 0 && slot.count > 0).Count ?? 0;
         message = $"장착 장비 {equipment.Count}개를 회수할 창고 공간이 부족합니다.\n빈 공간 {Mathf.Max(0, player.CompanyStorageCapacity - occupied)}칸 / 필요 {equipment.Count}칸";
         if (equipment.Count > 0 && occupied + equipment.Count > player.CompanyStorageCapacity) return false;
@@ -605,14 +678,45 @@ public class PlayerManager : MonoBehaviour
         }
         message = $"{character.Name}을(를) 해고하시겠습니까?\n해고한 단원은 되돌릴 수 없습니다.\n\n창고로 회수할 장비 {equipment.Count}개\n" +
             (equipment.Count == 0 ? "장착 장비 없음" : names.ToString());
+        if (isMissing)
+            message = $"실종된 {character.Name}을(를) 해고하시겠습니까?\n해고한 단원은 구출할 수 없으며 장착 장비도 회수되지 않습니다.\n마지막 구출 대상을 해고하면 해당 구출 의뢰와 미회수 전리품·골드도 사라집니다.";
         if (!confirm) return true;
         LocalPlayerSaveDTO previous = localSave;
+        var removedRescueQuestIds = new HashSet<string>();
+        var discardedExpeditionIds = new HashSet<string>();
         try
         {
             var updated = JsonConvert.DeserializeObject<LocalPlayerSaveDTO>(JsonConvert.SerializeObject(previous));
-            updated.player = SaveMapper.ToDto(player);
+            updated.player = GreedDungeon.Copy(SaveMapper.ToDto(player));
             updated.player.accountStorage.AddRange(equipment);
             updated.player.characterIds.RemoveAll(id => id == character.ID);
+            updated.player.missingCharacterIds?.RemoveAll(id => id == character.ID);
+            updated.player.revivalRequiredCharacterIds?.RemoveAll(id => id == character.ID);
+            var rescueQuests = updated.player.questState?.board?
+                .Where(entry => entry?.def != null).Select(entry => entry.def).ToList() ?? new List<QuestDef>();
+            if (updated.player.acceptedQuest != null) rescueQuests.Add(updated.player.acceptedQuest);
+            foreach (var quest in rescueQuests)
+            {
+                if (!quest.isRescueQuest || quest.rescueCharacterIds == null ||
+                    quest.rescueCharacterIds.RemoveAll(id => id == character.ID) == 0)
+                    continue;
+                if (quest.rescueCharacterIds.Count > 0) continue;
+                removedRescueQuestIds.Add(quest.id);
+                if (!string.IsNullOrEmpty(quest.sourceQuestId)) discardedExpeditionIds.Add(quest.sourceQuestId);
+            }
+            updated.player.questState?.board?.RemoveAll(entry => entry?.def != null && removedRescueQuestIds.Contains(entry.def.id));
+            if (updated.player.acceptedQuest != null && removedRescueQuestIds.Contains(updated.player.acceptedQuest.id))
+                updated.player.acceptedQuest = null;
+            foreach (var lost in updated.player.lostExpeditionInventories ?? new List<LostExpeditionInventoryData>())
+            {
+                if (lost == null) continue;
+                lost.characterIds?.RemoveAll(id => id == character.ID);
+                if (!discardedExpeditionIds.Contains(lost.sourceQuestId)) continue;
+                foreach (var slot in lost.items ?? new List<InventorySlotData>())
+                    if (slot != null && slot.IsGeneratedEquipment())
+                        updated.player.generatedEquipments?.RemoveAll(item => item != null && item.instanceId == slot.equipmentInstanceId);
+            }
+            updated.player.lostExpeditionInventories?.RemoveAll(lost => lost != null && discardedExpeditionIds.Contains(lost.sourceQuestId));
             updated.player.activeCharacterIds.RemoveAll(id => id == character.ID);
             updated.player.positions.RemoveAll(position => position.characterId == character.ID);
             updated.characters.Remove(character.ID);
@@ -629,6 +733,16 @@ public class PlayerManager : MonoBehaviour
         player.accountStorage ??= new List<InventorySlotData>();
         player.accountStorage.AddRange(equipment);
         player.characterIds.RemoveAll(id => id == character.ID);
+        player.missingCharacterIds?.RemoveAll(id => id == character.ID);
+        player.revivalRequiredCharacterIds?.RemoveAll(id => id == character.ID);
+        player.acceptedQuest?.rescueCharacterIds?.RemoveAll(id => id == character.ID);
+        if (player.acceptedQuest != null && removedRescueQuestIds.Contains(player.acceptedQuest.id))
+            player.acceptedQuest = null;
+        foreach (var lost in player.lostExpeditionInventories ?? new List<LostExpeditionInventoryData>())
+            lost?.characterIds?.RemoveAll(id => id == character.ID);
+        foreach (string sourceQuestId in discardedExpeditionIds)
+            SharedInventoryUtility.DiscardDefeatedExpedition(player, sourceQuestId);
+        if (isMissing) QuestManager.Instance?.RemoveDismissedRescueTarget(character.ID, removedRescueQuestIds);
         player.activeCharacterIds?.RemoveAll(id => id == character.ID);
         player.RemovePosition(character.ID);
         character.EquipmentSlots = new EquipmentSlotData();

@@ -1,5 +1,6 @@
 ﻿using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -28,6 +29,29 @@ public class SharedInventoryWindowUI : MonoBehaviour
     public Button actionButton;
     public Button transferButton;
     public Button closeButton;
+    [SerializeField] private InputField searchField;
+    [SerializeField] private Button favoriteButton, sortButton;
+    private bool favoritesFirst, sortByType;
+
+    private void Awake()
+    {
+        searchField?.onValueChanged.AddListener(_ => Refresh());
+        favoriteButton?.onClick.AddListener(() => SetSort(1));
+        sortButton?.onClick.AddListener(() => SetSort(2));
+    }
+
+    private void SetSort(int flag)
+    {
+        var player = PlayerManager.Instance?.GetCurrentPlayerData();
+        if (player == null) return;
+        if (inventoryType == SharedInventoryType.CompanyStorage) player.companyInventorySort ^= flag;
+        else player.expeditionInventorySort ^= flag;
+        SharedInventoryUtility.SaveChanges();
+        Refresh();
+    }
+
+    internal static string FavoriteKey(InventorySlotData slot) =>
+        $"{slot.itemUid}.{slot.skillBookSkillUid}.{slot.equipmentInstanceId}";
 
     private readonly List<InventoryItemSlotUI> itemViews = new();
     private InventorySlotData selectedSlot;
@@ -129,18 +153,34 @@ public class SharedInventoryWindowUI : MonoBehaviour
         {
             foreach (InventorySlotData slot in storage)
             {
-                if (slot != null && slot.itemUid > 0 && slot.count > 0)
+                if (slot != null && slot.itemUid > 0 && slot.count > 0 &&
+                    (inventoryType != SharedInventoryType.ExpeditionStorage || MultiplayerSession.Instance?.InExpedition != true ||
+                     string.IsNullOrEmpty(slot.ownerId) || slot.ownerId == MultiplayerSession.Instance.LocalProfileId))
                     occupiedSlots.Add(slot);
             }
         }
 
         int fixedSlots = inventoryType == SharedInventoryType.ExpeditionStorage ? 1 : 0;
         occupiedSlotCount = occupiedSlots.Count + fixedSlots;
+        if (playerData != null)
+        {
+            int sorting = inventoryType == SharedInventoryType.CompanyStorage ? playerData.companyInventorySort : playerData.expeditionInventorySort;
+            favoritesFirst = (sorting & 1) != 0;
+            sortByType = (sorting & 2) != 0;
+            var query = searchField?.text?.Trim();
+            if (!string.IsNullOrEmpty(query))
+                occupiedSlots.RemoveAll(s => InventoryItemSlotUI.GetDisplayName(s, GameDataRegistry.Instance.GetItem(s.itemUid))
+                    .IndexOf(query, System.StringComparison.CurrentCultureIgnoreCase) < 0);
+            if (favoritesFirst || sortByType)
+                occupiedSlots = occupiedSlots.OrderByDescending(s => favoritesFirst && playerData.inventoryFavorites?.Contains(FavoriteKey(s)) == true)
+                    .ThenBy(s => sortByType ? (int)(GameDataRegistry.Instance.GetItem(s.itemUid)?.category ?? 0) : 0)
+                    .ThenBy(s => sortByType ? s.itemUid : 0).ToList();
+        }
         displayedCapacity = SharedInventoryUtility.GetStorageCapacity(
             playerData,
             inventoryType);
 
-        int viewCount = Mathf.Max(displayedCapacity, occupiedSlotCount) - fixedSlots;
+        int viewCount = !string.IsNullOrWhiteSpace(searchField?.text) ? occupiedSlots.Count : Mathf.Max(displayedCapacity, occupiedSlotCount) - fixedSlots;
 
         if (content != null && itemPrefab != null)
         {
@@ -159,6 +199,16 @@ public class SharedInventoryWindowUI : MonoBehaviour
 
     private void OnItemClicked(InventorySlotData slot, int button)
     {
+        if (slot != null && button == 0 && (Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt)))
+        {
+            var player = PlayerManager.Instance.GetCurrentPlayerData();
+            var key = FavoriteKey(slot);
+            player.inventoryFavorites ??= new List<string>();
+            if (!player.inventoryFavorites.Remove(key)) player.inventoryFavorites.Add(key);
+            SharedInventoryUtility.SaveChanges();
+            Refresh();
+            return;
+        }
         selectedSlot = slot;
 
         foreach (InventoryItemSlotUI view in itemViews)

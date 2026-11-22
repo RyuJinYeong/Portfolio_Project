@@ -99,8 +99,11 @@ public partial class TownShopPanel
                     else if (type == 2)
                     {
                         int role = monsters[random.Next(monsters.Count)];
-                        var monster = QuestManager.Instance.GenerateMonster(role, runtime.def.recommendedLevel, random.Next(1, int.MaxValue));
-                        slot = SharedInventoryUtility.CreateMonsterEssence(runtime.def.id, monster);
+                        for (int attempt = 0; attempt < 8 && slot == null; attempt++)
+                        {
+                            var monster = QuestManager.Instance.GenerateMonster(role, runtime.def.recommendedLevel, random.Next(1, int.MaxValue));
+                            slot = SharedInventoryUtility.CreateMonsterEssence(runtime.def.id, monster);
+                        }
                         monsters.Remove(role);
                         min = 35; max = 55;
                     }
@@ -194,7 +197,11 @@ public partial class TownShopPanel
             moved.ownerId = MultiplayerSession.Instance?.InExpedition == true ? owner : null;
             if (moved.IsGeneratedEquipment() || moved.IsMonsterEssence() || moved.IsSkillBook()) nextInventory.Add(moved);
             else if (!SharedInventoryUtility.AddCraftedSlot(nextInventory, moved)) return false;
-            if (nextInventory.Count(s => s != null && s.count > 0) > SharedInventoryUtility.ExpeditionStorageCapacity - 1)
+            var multiplayer = MultiplayerSession.Instance;
+            int capacity = multiplayer?.InExpedition == true ? multiplayer.GetExpeditionBagCapacity(owner) :
+                SharedInventoryUtility.GetStorageCapacity(PlayerManager.Instance.GetCurrentPlayerData(), SharedInventoryType.ExpeditionStorage);
+            if (nextInventory.Count(s => s != null && s.count > 0 &&
+                (multiplayer?.InExpedition != true || string.IsNullOrEmpty(s.ownerId) || s.ownerId == owner)) > capacity - 1)
             { message = "원정대 인벤토리 공간이 부족합니다."; return false; }
         }
         if (preview) return true;

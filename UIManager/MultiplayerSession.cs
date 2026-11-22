@@ -62,7 +62,7 @@ public partial class MultiplayerSession : MonoBehaviour
         public string formation;
     }
 
-    private const string RoomVersion = "LL-coop-merchant-13";
+    private const string RoomVersion = "LL-coop-area-skills-15";
     private readonly Dictionary<int, RoomMemberMessage> members = new();
     private int capacity = 4;
     private int transportIndex;

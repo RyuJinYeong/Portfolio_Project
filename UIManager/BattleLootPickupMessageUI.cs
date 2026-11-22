@@ -19,6 +19,7 @@ public class BattleLootPickupMessageUI : MonoBehaviour
         public GameObject gameObject;
         public RectTransform rectTransform;
         public CanvasGroup canvasGroup;
+        public InventoryItemSlotUI view;
     }
 
     private void Awake()
@@ -65,7 +66,9 @@ public class BattleLootPickupMessageUI : MonoBehaviour
 
         canvasGroup.alpha = 1f;
         canvasGroup.interactable = false;
-        canvasGroup.blocksRaycasts = false;
+        var view = itemObject.GetComponent<InventoryItemSlotUI>();
+        view?.Bind(slot);
+        canvasGroup.blocksRaycasts = view != null;
 
         RectTransform rectTransform = itemObject.transform as RectTransform;
         if (rectTransform != null)
@@ -75,6 +78,7 @@ public class BattleLootPickupMessageUI : MonoBehaviour
         {
             gameObject = itemObject,
             rectTransform = rectTransform,
+            view = view,
             canvasGroup = canvasGroup
         };
 
@@ -107,6 +111,7 @@ public class BattleLootPickupMessageUI : MonoBehaviour
 
         yield return new WaitForSecondsRealtime(Mathf.Max(0f, displayDuration));
 
+        while (entry.view != null && entry.view.IsHovered) yield return null;
         float fadeTime = Mathf.Max(0.01f, fadeDuration);
         elapsed = 0f;
         Vector2 startPosition = entry.rectTransform != null

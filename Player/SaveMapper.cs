@@ -35,11 +35,14 @@ public static class SaveMapper
                 src.GetFacilityLevel(CompanyFacilityType.Quarters),
                 src.GetFacilityLevel(CompanyFacilityType.QuestOffice),
                 src.GetFacilityLevel(CompanyFacilityType.Recruitment), src.GetFacilityLevel(CompanyFacilityType.Dispatch),
-                src.GetFacilityLevel(CompanyFacilityType.SupplyPouch) },
+                src.GetFacilityLevel(CompanyFacilityType.SupplyPouch), src.GetFacilityLevel(CompanyFacilityType.ExpeditionBag) },
             currentStage = src.currentStage,
 
             accountStorage = CloneInventorySlots(src.accountStorage),
             expeditionStorage = CloneInventorySlots(src.expeditionStorage),
+            inventoryFavorites = new List<string>(src.inventoryFavorites ?? new List<string>()),
+            companyInventorySort = src.companyInventorySort,
+            expeditionInventorySort = src.expeditionInventorySort,
             lostExpeditionInventories = CloneLostExpeditionInventories(
                 src.lostExpeditionInventories),
 
@@ -107,6 +110,9 @@ public static class SaveMapper
 
             accountStorage = CloneInventorySlots(dto.accountStorage),
             expeditionStorage = CloneInventorySlots(dto.expeditionStorage),
+            inventoryFavorites = new List<string>(dto.inventoryFavorites ?? new List<string>()),
+            companyInventorySort = dto.companyInventorySort,
+            expeditionInventorySort = dto.expeditionInventorySort,
             lostExpeditionInventories = CloneLostExpeditionInventories(
                 dto.lostExpeditionInventories),
 
@@ -446,6 +452,7 @@ public static class SaveMapper
                 encounterMonsterRoleIds = node.encounterMonsterRoleIds != null
                     ? new List<int>(node.encounterMonsterRoleIds)
                     : new List<int>(),
+                encounterRevealed = node.encounterRevealed,
                 encounterInsightRolled = node.encounterInsightRolled,
                 encounterInsightSucceeded = node.encounterInsightSucceeded,
                 encounterInsightCharacterName = node.encounterInsightCharacterName
@@ -695,7 +702,7 @@ public static class SaveMapper
                     continue;
 
                 int traitPoint = def.canGradeUp
-                    ? Mathf.Clamp(t.point, 1, TraitGradeUtility.MaxPoint)
+                    ? Mathf.Clamp(t.point, TraitGradeUtility.GetGradeValue(def.defaultAcquireGrade), TraitGradeUtility.MaxPoint)
                     : TraitGradeUtility.GetGradeValue(def.defaultAcquireGrade);
                 var existing = c.Traits.Find(trait => trait.traitId == def.id);
                 if (existing != null)

@@ -32,6 +32,9 @@ public class StatusEffectDefinitionSO : ScriptableObject
     [Tooltip("대응 성공률 감소 공식에서 사용하는 스택당 위력")]
     public int counterPenaltyPerStack;
 
+    [Tooltip("스택당 이동력 증감. 이동력은 지구력 1당 이동 칸 수")]
+    public int movementPerStack;
+
     public int automaticResultStatusId;
     public int immunityStatusId;
     public int remainingRoundsOnApply;
@@ -51,6 +54,8 @@ public class StatusEffectDefinitionSO : ScriptableObject
     public int[] greedChoiceStacks = new int[3];
 
     [Header("Quest Condition")]
+    [Tooltip("의뢰와 노드맵에만 표시하고 캐릭터 상태 칸에서는 숨깁니다.")]
+    public bool mapOnlyDisplay;
     [Range(0, 100)] public int mapDetectionReductionPercent;
     public string removalNodeName;
     [Range(0, 2)] public int eliteNodeEliteCount;

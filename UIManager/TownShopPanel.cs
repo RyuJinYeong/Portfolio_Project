@@ -18,6 +18,7 @@ public partial class TownShopPanel : MonoBehaviour
     public Product[] products;
     public Button[] storageButtons, productButtons;
     public RawImage[] storageIcons, productIcons;
+    public Image[] storageRarityFrames, productRarityFrames;
     public TMP_Text[] storageAmounts, productAmounts;
     public TMP_Text[] storageNames, productNames;
     public GameObject[] storageSelections, productSelections;
@@ -106,6 +107,20 @@ public partial class TownShopPanel : MonoBehaviour
                 itemUid = product.item.uid, count = product.stock,
                 material = MaterialInstanceData.Create(product.item)
             }).ToList();
+            var settings = CompanyFacilitySettings.Current;
+            foreach (var supply in settings?.institutionSupplies ?? Array.Empty<CompanyFacilitySettings.InstitutionSupply>())
+            {
+                var item = supply == null ? null : GameDataRegistry.Instance.GetItem(supply.itemUid);
+                if (item == null || supply.stock < 1 || supply.price < 1 ||
+                    settings.GetReputation(supply.issuer, out _, out _) < supply.level ||
+                    (supply.skillUid != 0 && GameDataRegistry.Instance.GetSkill(supply.skillUid) == null)) continue;
+                player.townShopStock.Add(new InventorySlotData
+                {
+                    itemUid = supply.itemUid, skillBookSkillUid = supply.skillUid,
+                    count = supply.skillUid != 0 ? 1 : supply.stock,
+                    material = item is MaterialDefinitionSO material ? MaterialInstanceData.Create(material) : null
+                });
+            }
             if (!manager.TrySavePlayerData())
             {
                 player.townShopStock = null;
@@ -150,7 +165,8 @@ public partial class TownShopPanel : MonoBehaviour
         var unit = SharedInventoryUtility.CloneInventorySlot(hovered); unit.count = 1;
         int price = buying ? shopPrices[position] : SharedInventoryUtility.GetSalePrice(unit);
         var item = GameDataRegistry.Instance.GetItem(hovered.itemUid);
-        string restriction = hovered.craftingLocked || (!item.tradeable && !(expeditionShop && buying)) ||
+        string restriction = hovered.craftingLocked || (!item.tradeable && !(buying && (expeditionShop ||
+            CompanyFacilitySettings.Current?.GetSupply(hovered) != null))) ||
             MultiplayerSession.Instance?.IsFriendlyStakeLocked(hovered) == true ? "거래 불가" :
             hovered.count <= 0 ? "품절" : "";
         InventoryItemTooltipUI.Instance?.ShowShop(hovered, (RectTransform)transform, buying, price, restriction);
@@ -195,11 +211,14 @@ public partial class TownShopPanel : MonoBehaviour
             }
         }
         if (!expeditionShop && player.townShopStock != null)
-            for (int i = 0; i < Mathf.Min(products.Length, player.townShopStock.Count); i++)
+            for (int i = 0; i < player.townShopStock.Count; i++)
             {
                 var slot = player.townShopStock[i];
-                if (slot == null || products[i].item == null || slot.itemUid != products[i].item.uid) continue;
-                shopItems.Add(slot); shopPrices.Add(products[i].price);
+                if (slot == null) continue;
+                if (i < products.Length && products[i].item != null && slot.itemUid == products[i].item.uid)
+                { shopItems.Add(slot); shopPrices.Add(products[i].price); }
+                else if (i >= products.Length && CompanyFacilitySettings.Current?.GetSupply(slot) is { } supply)
+                { shopItems.Add(slot); shopPrices.Add(supply.price); }
             }
         if (!expeditionShop && player.townShopBuyback != null)
             foreach (var entry in player.townShopBuyback)
@@ -222,6 +241,8 @@ public partial class TownShopPanel : MonoBehaviour
             storageButtons[i].gameObject.SetActive(index < displayed.Count);
             if (index >= displayed.Count) continue;
             var slot = displayed[index]; var item = GameDataRegistry.Instance.GetItem(slot.itemUid);
+            if (storageRarityFrames != null && i < storageRarityFrames.Length && storageRarityFrames[i] != null)
+                storageRarityFrames[i].color = InventoryItemSlotUI.GetFrameColor(slot, item);
             storageIcons[i].texture = item.icon; storageIcons[i].enabled = item.icon != null;
             storageNames[i].text = ItemName(slot); storageNames[i].gameObject.SetActive(item.icon == null);
             storageAmounts[i].text = $"{slot.count}";
@@ -236,6 +257,8 @@ public partial class TownShopPanel : MonoBehaviour
             productButtons[i].gameObject.SetActive(exists);
             if (!exists) continue;
             var slot = shopItems[index]; var item = GameDataRegistry.Instance.GetItem(slot.itemUid);
+            if (productRarityFrames != null && i < productRarityFrames.Length && productRarityFrames[i] != null)
+                productRarityFrames[i].color = InventoryItemSlotUI.GetFrameColor(slot, item);
             productIcons[i].texture = item.icon; productIcons[i].enabled = item.icon != null;
             productNames[i].text = ItemName(slot); productNames[i].gameObject.SetActive(item.icon == null);
             productAmounts[i].text = slot.count > 0 ? slot.count.ToString() : "품절";
@@ -269,14 +292,17 @@ public partial class TownShopPanel : MonoBehaviour
         int count = Quantity;
         if (count < 1 || count > selected.count) { message = "수량 또는 재고를 확인해 주세요."; return false; }
         var item = GameDataRegistry.Instance.GetItem(selected.itemUid);
-        if (item == null || !item.tradeable || selected.craftingLocked) { message = "판매 불가 또는 잠긴 물품입니다."; return false; }
+        var supply = CompanyFacilitySettings.Current?.GetSupply(selected);
+        if (item == null || (!item.tradeable && !(productIndex >= 0 && supply != null)) || selected.craftingLocked)
+        { message = "판매 불가 또는 잠긴 물품입니다."; return false; }
         if (productIndex >= 0)
         {
             var buyback = player.townShopBuyback?.Find(entry => entry?.slot == selected);
             int stockIndex = player.townShopStock?.IndexOf(selected) ?? -1;
             if (productIndex >= shopItems.Count || shopItems[productIndex] != selected || shopPrices[productIndex] < 1 ||
-                (buyback == null && (stockIndex < 0 || stockIndex >= products.Length || products[stockIndex].item != item ||
-                products[stockIndex].price != shopPrices[productIndex])) ||
+                (buyback == null && (stockIndex < 0 || (stockIndex < products.Length ?
+                    products[stockIndex].item != item || products[stockIndex].price != shopPrices[productIndex] :
+                    supply == null || supply.price != shopPrices[productIndex]))) ||
                 (buyback != null && buyback.unitPrice != shopPrices[productIndex]))
             { message = "상점 재고가 변경되었습니다. 다시 열어 주세요."; return false; }
             if (selected.IsGeneratedEquipment() && (count != 1 || buyback?.equipment == null))

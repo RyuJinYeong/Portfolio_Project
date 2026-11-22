@@ -48,7 +48,7 @@ public class PlayerData
 
     public List<DispatchData> dispatches = new();
     public int DispatchCapacity => CompanyFacilitySettings.Current.GetLevel(CompanyFacilityType.Dispatch, GetFacilityLevel(CompanyFacilityType.Dispatch)).capacity;
-    public int[] facilityLevels = { 1, 1, 1, 1, 1, 1 };
+    public int[] facilityLevels = { 1, 1, 1, 1, 1, 1, 1 };
     public int facilityGoal = -1;
     public ExpeditionReportData expeditionReport;
 
@@ -58,6 +58,9 @@ public class PlayerData
         return facilityLevels != null && index >= 0 && index < facilityLevels.Length
             ? UnityEngine.Mathf.Clamp(facilityLevels[index], 1, 5) : 1;
     }
+
+    public int ExpeditionBagCapacity => CompanyFacilitySettings.Current.GetLevel(
+        CompanyFacilityType.ExpeditionBag, GetFacilityLevel(CompanyFacilityType.ExpeditionBag)).capacity;
 
     public int SupplyCapacity => CompanyFacilitySettings.Current.GetLevel(
         CompanyFacilityType.SupplyPouch, GetFacilityLevel(CompanyFacilityType.SupplyPouch)).capacity;
@@ -81,6 +84,8 @@ public class PlayerData
 
     // 현재 원정대/파티 단위 창고
     public List<InventorySlotData> expeditionStorage = new();
+    public List<string> inventoryFavorites = new();
+    public int companyInventorySort, expeditionInventorySort;
 
     // 전멸한 원정대가 현장에 남긴 창고. 구출 의뢰 성공 시 구조대 창고로 회수된다.
     public List<LostExpeditionInventoryData> lostExpeditionInventories = new();

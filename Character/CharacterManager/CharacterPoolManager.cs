@@ -401,6 +401,8 @@ public class CharacterPoolManager : MonoBehaviour
 
             character.Portrait = portrait;
             character.Portrait.name = $"Portrait_{character.ID}";
+            if (characterManager != null && characterManager.character?.ID == character.ID)
+                characterManager.character.Portrait = portrait;
 
             onDone?.Invoke();
 

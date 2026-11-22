@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
@@ -21,6 +21,17 @@ public partial class MultiplayerSession
         public string targetId;
         public string protectedId;
         public int incomingId;
+        public int incomingOrder;
+        public bool targetFront;
+        public int targetLane = -1;
+        public int targetCell = -1;
+        public int aimSourceCell = -1;
+        public int aimForwardX, aimForwardY = 1;
+        public string interceptedTargetId;
+        public int responseCell = -1;
+        public int approachCost;
+        public List<int> approachPath;
+        public bool pursuit;
         public int order;
         public bool concealed;
         public bool concealResolved;
@@ -40,10 +51,14 @@ public partial class MultiplayerSession
         public CharacterStats temporaryStats;
         public bool isFront;
         public int formationLane = -1;
+        public int cell = -1;
+        public int lastEvadedFrom = -1;
         public bool playerTurn;
         public bool extraTurn;
         public int reservedProtectionStamina;
         public bool protectionApproachUsed;
+        public int protectionStepsUsed;
+        public int protectionMovement = 2;
         public bool melee;
         public string meleeTarget;
         public List<BattleQueueEntry> attacks;
@@ -56,6 +71,12 @@ public partial class MultiplayerSession
         public int nodeId;
         public int revision;
         public SharedBattlePhase phase;
+        public bool potionUsed;
+        public int stepsThisTurn;
+        public int movementThisTurn = 2;
+        public List<SpawnPointManager.TerrainPiece> terrain;
+        public int terrainRound;
+        public string retreatActor;
         public string attacker;
         public string defender;
         public string protectedTarget;
@@ -68,9 +89,15 @@ public partial class MultiplayerSession
     public class BattlePresentationResult
     {
         public string resolvedTarget;
+        public string lastMeleeRecipient;
+        public List<string> displacedTargets = new();
+        public List<string> resolvedTargets = new();
         public bool cancelled;
+        public bool approachInterrupted;
         public bool protectionSucceeded;
         public bool protectionAttempted;
+        public int interceptCell = -1;
+        public bool bodyguardInterception;
         public Dictionary<string, int> counters = new();
     }
 
@@ -80,6 +107,8 @@ public partial class MultiplayerSession
         public string targetId;
         public int damage;
         public string text;
+        public bool isCritical;
+        public bool counterSucceeded;
     }
 
     [Serializable]
@@ -104,7 +133,9 @@ public partial class MultiplayerSession
         public string characterId;
         public string targetId;
         public int skillId;
+        public int cell;
         public int index;
+        public string potionKey;
         public bool concealed;
     }
 
@@ -138,6 +169,7 @@ public partial class MultiplayerSession
 
     public bool CanControlBattleCharacter(CharacterManager character)
     {
+        if (TurnManager.Instance?.FormationMoveInProgress == true) return false;
         if (FriendlyReconnectPending) return false;
         if (!IsSharedBattle) return true;
         if (Battle == null || battleCommandPending || !OwnsBattleCharacter(character) || !character.character.IsAlive) return false;
@@ -150,7 +182,7 @@ public partial class MultiplayerSession
         character.character.IsMine != TurnManager.Instance.currentCharacter.character.IsMine));
 
     public bool RouteBattleCommand(string action, CharacterManager character, SkillDefinitionSO skill = null,
-        CharacterManager target = null, int index = -1, bool concealed = false)
+        CharacterManager target = null, int index = -1, bool concealed = false, string potionKey = null, int cell = -1)
     {
         if (!IsSharedBattle || ApplyingBattleCommand || (!IsFriendlyMatch && IsHost && character != null && !character.character.IsMine)) return false;
         if (FriendlyReconnectPending || Battle == null || battleCommandPending || (character != null && !CanControlBattleCharacter(character))) return true;
@@ -158,7 +190,7 @@ public partial class MultiplayerSession
         networkManager.ClientManager.Broadcast(new BattleCommand
         {
             expeditionId = Expedition.id, nodeId = Battle.nodeId, revision = Battle.revision,
-            action = action, characterId = character?.character.ID, targetId = target?.character.ID,
+            action = action, characterId = character?.character.ID, targetId = target?.character.ID, potionKey = potionKey, cell = cell,
             skillId = skill != null ? skill.uid : 0, index = index, concealed = concealed
         });
         RefreshBattleControls();
@@ -169,6 +201,9 @@ public partial class MultiplayerSession
     {
         skillId = entry.skill != null ? entry.skill.uid : 0, userId = entry.user?.character.ID,
         targetId = entry.target?.character.ID, protectedId = entry.protectedTarget?.character.ID,
+        interceptedTargetId = entry.interceptedTarget?.character.ID,
+        targetCell = entry.targetCell, aimSourceCell = entry.aimSourceCell, aimForwardX = entry.aimForwardX, aimForwardY = entry.aimForwardY, approachCost = entry.approachCost, approachPath = entry.approachPath,
+        pursuit = entry.pursuit, responseCell = entry.responseCell, incomingOrder = entry.incomingOrder, targetFront = entry.targetFront, targetLane = entry.targetLane,
         incomingId = entry.incomingSkill != null ? entry.incomingSkill.uid : 0, order = entry.order,
         concealed = entry.isConcealed, concealResolved = entry.concealResolved, reveal = entry.revealLevel,
         consumed = entry.resourcesConsumed, paidStaminaCost = entry.paidStaminaCost, paidMentalCost = entry.paidMentalCost
@@ -181,8 +216,11 @@ public partial class MultiplayerSession
             FindBattleCharacter(entry.targetId), entry.concealed, entry.order, entry.consumed)
         {
             protectedTarget = FindBattleCharacter(entry.protectedId), incomingSkill = registry.GetSkill(entry.incomingId),
+            interceptedTarget = FindBattleCharacter(entry.interceptedTargetId),
             concealResolved = entry.concealResolved, revealLevel = entry.reveal,
-            paidStaminaCost = entry.paidStaminaCost, paidMentalCost = entry.paidMentalCost
+            paidStaminaCost = entry.paidStaminaCost, paidMentalCost = entry.paidMentalCost,
+            targetCell = entry.targetCell, aimSourceCell = entry.aimSourceCell, aimForwardX = entry.aimForwardX, aimForwardY = entry.aimForwardY, approachCost = entry.approachCost, approachPath = entry.approachPath,
+        pursuit = entry.pursuit, responseCell = entry.responseCell, incomingOrder = entry.incomingOrder, targetFront = entry.targetFront, targetLane = entry.targetLane
         };
     }
 
@@ -192,15 +230,20 @@ public partial class MultiplayerSession
         return new SharedBattleState
         {
             nodeId = serverExpedition.runtime.currentRouteNodeId, revision = ++battleRevision, phase = serverBattlePhase,
+            potionUsed = tm.PotionUsedThisTurn, stepsThisTurn = tm.stepsThisTurn, movementThisTurn = tm.movementThisTurn,
+            terrain = SpawnPointManager.Instance?.terrain.ToList(),
+            terrainRound = SpawnPointManager.Instance?.roundsElapsed ?? 0, retreatActor = SpawnPointManager.Instance?.retreatActor,
             attacker = tm.currentCharacter?.character.ID, defender = tm.defenseCharacter?.character.ID,
             protectedTarget = tm.defenseTarget?.character.ID, turnOrder = tm.GetSharedTurnOrder(), readyPlayers = battleReady.ToList(),
             characters = GameManager.Instance.GetAllCharacters().Where(cm => cm != null).Select(cm => new BattleCharacterState
             {
                 data = SaveMapper.ToDto(cm.character), monsterRoleId = cm.character.monsterRoleId,
                 grantsExperience = cm.character.GrantsExperience, effects = cm.character.StatusEffects,
-                temporaryStats = cm.character.tempStats, isFront = cm.isFront, formationLane = cm.formationLane, playerTurn = cm.isPlayerTurn,
+                cell = cm.BattleCell, lastEvadedFrom = cm.lastEvadedFrom, temporaryStats = cm.character.tempStats, isFront = cm.isFront, formationLane = cm.formationLane, playerTurn = cm.isPlayerTurn,
                 reservedProtectionStamina = cm.combatHandler.reservedProtectionStamina,
                 protectionApproachUsed = cm.combatHandler.protectionApproachUsed,
+                protectionStepsUsed = cm.combatHandler.protectionStepsUsed,
+                protectionMovement = cm.combatHandler.protectionMovement,
                 extraTurn = cm.hasExtraTurn, melee = cm.isInMeleeCombat, meleeTarget = cm.meleeTarget?.character.ID,
                 attacks = cm.GetSkillQueue().Select(CaptureBattleQueue).ToList(),
                 counters = cm.combatHandler.GetCounterSkillQueue().Select(CaptureBattleQueue).ToList()
@@ -260,7 +303,21 @@ public partial class MultiplayerSession
         while (replicaPackets.Count > 0 && IsBattleReplica)
         {
             var packet = replicaPackets.Dequeue();
-            if (packet.kind == "state") ApplyBattleState(packet.state);
+            if (packet.kind == "state")
+            {
+                ApplyBattleState(packet.state);
+                while (IsBattleReplica && TurnManager.Instance?.FormationMoveInProgress == true)
+                    yield return null;
+            }
+            else if (packet.kind == "terrain")
+            {
+                ApplyBattleState(packet.state);
+                var actor = FindBattleCharacter(packet.action.userId);
+                var skill = GameDataRegistry.Instance.GetSkill(packet.action.skillId);
+                var target = SpawnPointManager.Instance?.TerrainTarget(packet.action.targetCell);
+                if (actor != null && skill != null && target != null)
+                    yield return TurnManager.Instance.StartTerrainStrike(actor, packet.action.approachPath ?? new List<int>(), skill, target, null);
+            }
             else if (packet.kind == "statusDamage")
             {
                 ApplyBattleState(packet.state);
@@ -268,7 +325,7 @@ public partial class MultiplayerSession
                 {
                     var target = FindBattleCharacter(popup.targetId);
                     if (target == null) continue;
-                    UIManager.Instance?.ShowDamage(popup.damage, target.transform.position);
+                    UIManager.Instance?.ShowDamage(popup.damage, target.transform.position, popup.isCritical, popup.counterSucceeded);
                     if (target.character.IsAlive) target.battlePresentationHandler?.PlayHit();
                     else target.battlePresentationHandler?.PlayDeath();
                 }
@@ -290,7 +347,7 @@ public partial class MultiplayerSession
                         var target = FindBattleCharacter(popup.targetId);
                         if (target == null) continue;
                         if (popup.text != null) UIManager.Instance.ShowCombatResult(popup.text, target.transform.position);
-                        else BattlePresentationDirector.Instance.TryQueueDamagePopup(popup.damage, target.transform.position);
+                        else BattlePresentationDirector.Instance.TryQueueDamagePopup(popup.damage, target.transform.position, popup.isCritical, popup.counterSucceeded);
                     }
                     replicaImpacts.Remove(packet.actionId);
                 }, packet.repeated);
@@ -308,11 +365,25 @@ public partial class MultiplayerSession
     private void ApplyBattleState(SharedBattleState state)
     {
         if (state == null || (Battle != null && state.revision <= Battle.revision)) return;
+        bool animateFormation = Battle != null && Battle.phase == SharedBattlePhase.Attack;
         Battle = state;
+        var terrainBoard = SpawnPointManager.Instance;
+        if (terrainBoard != null && !IsHost)
+        {
+            terrainBoard.SyncTerrain(state.terrain);
+            terrainBoard.roundsElapsed = state.terrainRound;
+            terrainBoard.retreatActor = state.retreatActor;
+        }
         battleCommandPending = false;
         foreach (var saved in state.characters)
         {
             var manager = FindBattleCharacter(saved.data.id);
+            if (manager == null && !IsHost && saved.monsterRoleId == 11200 && saved.cell >= 0)
+            {
+                var rat = SaveMapper.FromDto(saved.data);
+                rat.monsterRoleId = saved.monsterRoleId;
+                manager = GameManager.Instance.SpawnTerrainReinforcement(rat, saved.cell);
+            }
             if (manager == null) { SendExpeditionCommand("reject"); return; }
             var portrait = manager.character.Portrait;
             manager.character = SaveMapper.FromDto(saved.data);
@@ -328,12 +399,36 @@ public partial class MultiplayerSession
             manager.character.CurrentStamina = saved.data.currentStamina;
             manager.character.CurrentMentality = saved.data.currentMentality;
             manager.character.Portrait = portrait;
+            int previousCell = manager.BattleCell;
             manager.isFront = saved.isFront;
             if (saved.formationLane >= 0) manager.formationLane = saved.formationLane;
+            manager.battleCell = saved.cell;
+            manager.lastEvadedFrom = saved.lastEvadedFrom;
+            var board = SpawnPointManager.Instance;
+            if (manager.BattleCell != previousCell && board != null && board.TryCellPosition(manager.BattleCell, out var point))
+            {
+                bool evade = BattlePresentationDirector.Instance?.IsPresenting == true &&
+                    saved.lastEvadedFrom == previousCell && FormationUtility.Distance(previousCell, manager.BattleCell) == 1 && state.phase == SharedBattlePhase.Resolving;
+                var path = animateFormation ? board.FindPath(manager, previousCell, manager.BattleCell, 0, false) : null;
+                if (evade)
+                {
+                    manager.lastEvadedFrom = previousCell;
+                    manager.battlePresentationHandler?.SetBattleHome(point);
+                }
+                else if (path != null && manager.character.IsAlive && TurnManager.Instance != null)
+                    TurnManager.Instance.StartCoroutine(TurnManager.Instance.WalkBattlePath(manager, path));
+                else
+                {
+                    manager.transform.position = point;
+                    manager.battlePresentationHandler?.CaptureHomePose();
+                }
+            }
             manager.isPlayerTurn = saved.playerTurn;
             manager.hasExtraTurn = saved.extraTurn;
             manager.combatHandler.reservedProtectionStamina = saved.reservedProtectionStamina;
             manager.combatHandler.protectionApproachUsed = saved.protectionApproachUsed;
+            manager.combatHandler.protectionStepsUsed = saved.protectionStepsUsed;
+            manager.combatHandler.protectionMovement = Mathf.Max(1, saved.protectionMovement);
             manager.isInMeleeCombat = saved.melee;
             manager.meleeTarget = FindBattleCharacter(saved.meleeTarget);
             manager.combatHandler.isDefenseCharacter = state.defender == saved.data.id;
@@ -344,6 +439,8 @@ public partial class MultiplayerSession
             counters.Clear(); counters.AddRange(saved.counters.Select(RestoreBattleQueue));
         }
         TurnManager.Instance.ApplySharedTurnState(state);
+        if (state.phase == SharedBattlePhase.Attack || state.phase == SharedBattlePhase.Counter)
+            BattlePresentationDirector.Instance?.RefreshIdleFacing(GameManager.Instance.GetAllCharacters());
         foreach (var manager in GameManager.Instance.GetAllCharacters())
         {
             manager.UpdateCharacterUI();
@@ -351,7 +448,7 @@ public partial class MultiplayerSession
         }
         var attacker = TurnManager.Instance.currentCharacter;
         if (attacker != null)
-            foreach (var target in attacker.GetSkillQueue().Select(entry => entry.target).Distinct())
+            foreach (var target in GameManager.Instance.GetAllCharacters())
                 target?.characterUIHandler?.UpdateSkillQueueUI(attacker.GetSkillQueue(), attacker);
         UIManager.Instance.characterTargeting.RefreshConfirmedTargetLines();
         RefreshBattleControls();
@@ -364,7 +461,7 @@ public partial class MultiplayerSession
         var ui = UIManager.Instance;
         bool attacking = Battle.phase == SharedBattlePhase.Attack && OwnsBattleCharacter(tm.currentCharacter);
         ui.turnEndButton.gameObject.SetActive(attacking);
-        ui.turnEndButton.interactable = attacking && !battleCommandPending;
+        ui.turnEndButton.interactable = attacking && !battleCommandPending && !tm.FormationMoveInProgress;
         ui.turnEndButton.onClick.RemoveAllListeners();
         ui.turnEndButton.onClick.AddListener(() => RouteBattleCommand("attackDone", tm.currentCharacter));
         bool countering = Battle.phase == SharedBattlePhase.Counter && Expedition.party.Exists(slot =>
@@ -463,11 +560,34 @@ public partial class MultiplayerSession
         {
             if (attackPhase)
             {
-                if (command.action == "attack" && skillOwned && !skill.isCounterSkill && target != null &&
-                    target.character.IsAlive && target.character.IsMine != character.character.IsMine)
-                    character.combatHandler.SelectSkill(skill, target, command.concealed);
+                if (command.action == "attack" && skillOwned && !skill.isCounterSkill &&
+                    (skill.aimType == SkillAimType.Tile || skill.CanAimAt(character, target)))
+                    character.combatHandler.SelectSkill(skill, target, command.concealed, command.cell);
                 else if (command.action == "removeAttack") character.combatHandler.RemoveSkillFromQueue(command.index);
                 else if (command.action == "replaceAttack" && skillOwned) character.combatHandler.ReplaceSkillInQueue(command.index, skill, command.concealed);
+                else if (command.action == "placeSnare" && skillOwned && !IsFriendlyMatch)
+                {
+                    if (SpawnPointManager.Instance.PlaceSnare(character, skill, command.index)) return;
+                }
+                else if (command.action == "strikeTerrain" && skillOwned && !IsFriendlyMatch)
+                {
+                    if (SpawnPointManager.Instance.TryStrikeTerrain(character, skill, command.index)) return;
+                }
+                else if (command.action == "moveFormation" && tm.CanMoveFormation(character, command.index))
+                    tm.MoveFormation(character, command.index);
+                else if (command.action == "drinkPotion" && !IsFriendlyMatch && command.index >= 0 && command.index < serverExpedition.inventory.Count)
+                {
+                    var slot = serverExpedition.inventory[command.index];
+                    if (slot != null && (string.IsNullOrEmpty(slot.ownerId) || slot.ownerId == member.profileId) &&
+                        PotionEffects.SlotKey(slot) == command.potionKey && tm.DrinkBattlePotion(character, serverExpedition.inventory, slot))
+                    {
+                        PlayerManager.Instance.GetCurrentPlayerData().expeditionStorage = serverExpedition.inventory;
+                        var memberSlot = serverExpedition.party.Find(s => s.character.id == command.characterId);
+                        memberSlot.character = SaveMapper.ToDto(character.character);
+                        PublishExpedition();
+                        if (!character.character.IsAlive) { tm.FinishFatalPotion(character); return; }
+                    }
+                }
                 else if (command.action == "attackDone") { tm.StartCounterTurn(); return; }
             }
             if (counterPhase)
@@ -480,14 +600,14 @@ public partial class MultiplayerSession
                 }
                 else if (command.action == "protect" && tm.defenseCharacter == character && tm.defenseTarget == null &&
                     target != null && target.character.IsAlive && target.character.IsMine == character.character.IsMine)
-                    character.combatHandler.SetDefenseTarget(target);
+                    character.combatHandler.SetDefenseTarget(target, command.cell);
                 else if (command.action == "cancelDefender" && tm.defenseCharacter == character && tm.defenseTarget == null)
                     tm.CancelDefenseCharacterSelection();
                 else if (command.action == "cycle" && hasSlot) character.combatHandler.CycleBasicCounterSkill(command.index);
                 else if (command.action == "clearCounter" && hasSlot && tm.defenseCharacter == character)
                     character.combatHandler.ClearCounterSkillAt(command.index);
                 else if (command.action == "counter" && hasSlot && skillOwned && skill.isCounterSkill)
-                    character.combatHandler.SetOrResetCounterSkill(command.index, skill);
+                    character.combatHandler.SetOrResetCounterSkill(command.index, skill, command.cell);
                 else if (command.action == "appendCounter" && skillOwned && skill.isCounterSkill &&
                     tm.defenseCharacter == character && target == tm.defenseTarget && target != null)
                     character.combatHandler.SelectCounterSkill(skill, target);
@@ -539,10 +659,27 @@ public partial class MultiplayerSession
 
     private BattlePresentationResult CapturePresentation(CombatHandler handler) => new()
     {
+        interceptCell = handler.interceptCell, bodyguardInterception = handler.bodyguardInterception,
+        lastMeleeRecipient = handler.lastMeleeRecipient?.character.ID,
+        displacedTargets = handler.displacedTargets.Where(c => c != null).Select(c => c.character.ID).ToList(),
         resolvedTarget = handler.LastResolvedTarget?.character.ID, cancelled = handler.LastSkillWasCancelled,
+        resolvedTargets = handler.LastResolvedTargets.Where(c => c != null).Select(c => c.character.ID).ToList(),
+        approachInterrupted = handler.approachInterrupted,
         protectionSucceeded = handler.LastProtectionSucceeded, protectionAttempted = handler.LastProtectionAttempted,
         counters = handler.LastSuccessfulCounters.ToDictionary(pair => pair.Key.character.ID, pair => pair.Value.uid)
     };
+
+    internal void BroadcastTerrainStrike(CharacterManager actor, SkillDefinitionSO skill, List<int> path, int cell)
+    {
+        if (!IsSharedBattle || !IsHost) return;
+        serverBattlePhase = SharedBattlePhase.Resolving;
+        battleReady.Clear();
+        SendBattlePacket(new BattlePacket
+        {
+            kind = "terrain", state = CaptureBattleState(),
+            action = new BattleQueueEntry { userId = actor.character.ID, skillId = skill.uid, targetCell = cell, approachPath = path }
+        });
+    }
 
     public void BroadcastSkillPreparation(SkillQueueData action, bool repeated)
     {
@@ -565,11 +702,11 @@ public partial class MultiplayerSession
         { kind = "impact", actionId = battleActionId, state = CaptureBattleState(), result = CapturePresentation(action.user.combatHandler), popups = battlePopups.ToList() });
     }
 
-    public void CaptureBattlePopup(int damage, string text, Vector3 position)
+    public void CaptureBattlePopup(int damage, string text, Vector3 position, bool isCritical = false, bool counterSucceeded = false)
     {
         if (!IsSharedBattle || !IsHost || !collectingBattlePopups) return;
         var target = GameManager.Instance.GetAllCharacters().OrderBy(cm => (cm.transform.position - position).sqrMagnitude).FirstOrDefault();
-        if (target != null) battlePopups.Add(new BattlePopup { targetId = target.character.ID, damage = damage, text = text });
+        if (target != null) battlePopups.Add(new BattlePopup { targetId = target.character.ID, damage = damage, text = text, isCritical = isCritical, counterSucceeded = counterSucceeded });
     }
 
     public IEnumerator WaitForReplicaImpact()

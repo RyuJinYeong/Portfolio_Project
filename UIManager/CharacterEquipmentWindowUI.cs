@@ -146,6 +146,17 @@ public class CharacterEquipmentWindowUI : MonoBehaviour
 
     public void Open(CharacterData character)
     {
+        if (character != null && QuestManager.Instance?.active?.partyCharacterIds?.Contains(character.ID) == true)
+        {
+            var member = GameManager.Instance?.GetAllCharacters().Find(c => c?.character?.ID == character.ID)
+                ?? CharacterPoolManager.Instance?.Get(character.ID);
+            if (member != null)
+            {
+                InventoryUIController.Instance?.SetSelectedCharacter(member);
+                Open(member, SharedInventoryType.ExpeditionStorage);
+                return;
+            }
+        }
         characterManager = null;
         characterData = character;
         SetNavigationCharacters(null);
@@ -180,6 +191,7 @@ public class CharacterEquipmentWindowUI : MonoBehaviour
 
     public void Refresh()
     {
+        if (characterManager != null) characterData = characterManager.character;
         CharacterData character = characterData;
 
         if (twoHandedBlock != null)
@@ -244,6 +256,14 @@ public class CharacterEquipmentWindowUI : MonoBehaviour
             return;
         }
 
+        var actual = SharedInventoryUtility.GetEquippedSlot(characterManager.character.EquipmentSlots, binding.equipmentType, binding.slotIndex);
+        if (actual == null || binding.view.Slot?.itemUid != actual.itemUid ||
+            binding.view.Slot.equipmentInstanceId != actual.equipmentInstanceId)
+        {
+            Refresh();
+            return;
+        }
+
         PlayerData playerData = PlayerManager.Instance.GetCurrentPlayerData();
         List<InventorySlotData> storage =
             SharedInventoryUtility.GetStorage(playerData, returnInventoryType);
@@ -264,24 +284,11 @@ public class CharacterEquipmentWindowUI : MonoBehaviour
             return;
 
         string currentSignature = GetPortraitEquipmentSignature(manager.character);
-        bool portraitChanged = portraitEquipmentSignature != currentSignature;
         portraitEquipmentSignature = currentSignature;
         Refresh();
-
-        if (portraitChanged && CharacterPoolManager.Instance != null)
-        {
-            CharacterPoolManager.Instance.RefreshPortrait(manager, () =>
-            {
-                if (UIManager.Instance != null &&
-                    UIManager.Instance.characterManagementPanel != null)
-                {
-                    UIManager.Instance.characterManagementPanel.RefreshAll();
-                }
-            });
-        }
     }
 
-    private static string GetPortraitEquipmentSignature(CharacterData character)
+    internal static string GetPortraitEquipmentSignature(CharacterData character)
     {
         EquipmentSlotData slots = character != null ? character.EquipmentSlots : null;
 

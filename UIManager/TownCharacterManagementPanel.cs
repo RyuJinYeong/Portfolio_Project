@@ -31,6 +31,7 @@ public class TownCharacterManagementPanel : MonoBehaviour
     public Button dismissConfirmButton;
     public Button dismissCancelButton;
     private string pendingDismissId;
+    private int rosterBuildVersion;
 
     [Header("Revival")]
     public GameObject revivePanel;
@@ -194,7 +195,7 @@ public class TownCharacterManagementPanel : MonoBehaviour
             : null;
 
         if (playerData?.characterIds == null ||
-            playerData.characterIds.Count == 0 ||
+            (playerData.characterIds.Count == 0 && (playerData.missingCharacterIds?.Count ?? 0) == 0) ||
             content == null ||
             cardPrefab == null ||
             CharacterPoolManager.Instance == null)
@@ -223,6 +224,19 @@ public class TownCharacterManagementPanel : MonoBehaviour
         }
 
         SelectCharacter(firstCharacter);
+        int buildVersion = rosterBuildVersion;
+        foreach (string missingId in (playerData.missingCharacterIds ?? new List<string>()).Distinct().ToList())
+        {
+            PlayerManager.Instance.LoadCharacter(missingId, character =>
+            {
+                if (this == null || !isActiveAndEnabled || buildVersion != rosterBuildVersion ||
+                    showingExternalCharacters || showingExpeditionParty || character == null ||
+                    PlayerManager.Instance.GetCurrentPlayerData() != playerData ||
+                    playerData.missingCharacterIds?.Contains(missingId) != true) return;
+                CreateCharacterCard(character, null);
+                if (SelectedCharacterData == null) SelectCharacter(character, null);
+            });
+        }
     }
 
     public void BuildCharacters(
@@ -327,6 +341,9 @@ public class TownCharacterManagementPanel : MonoBehaviour
 
     public void OpenSelectedEquipment()
     {
+        var missingIds = !showingExternalCharacters && !showingExpeditionParty
+            ? PlayerManager.Instance.GetCurrentPlayerData()?.missingCharacterIds : null;
+        if (SelectedCharacterData != null && missingIds?.Contains(SelectedCharacterData.ID) == true) return;
         if (SelectedCharacter != null)
             uiManager?.OpenCharacterEquipment(SelectedCharacter);
         else if (SelectedCharacterData != null)
@@ -334,7 +351,8 @@ public class TownCharacterManagementPanel : MonoBehaviour
 
         var characters = new List<CharacterData>();
         foreach (CharacterInfoPanel panel in infoPanels)
-            if (panel != null && panelData.TryGetValue(panel, out CharacterData character))
+            if (panel != null && panelData.TryGetValue(panel, out CharacterData character) &&
+                missingIds?.Contains(character.ID) != true)
                 characters.Add(character);
         inventoryUIController?.equipmentWindow?.SetNavigationCharacters(characters);
     }
@@ -392,8 +410,11 @@ public class TownCharacterManagementPanel : MonoBehaviour
         }
 
         RewireCardButtons(panel, character, characterManager);
-        if (panel.nameText != null && IsRevivalRequired(character))
-            panel.nameText.text = character.Name + " (가사상태)";
+        bool isMissing = !showingExternalCharacters && !showingExpeditionParty &&
+            PlayerManager.Instance.GetCurrentPlayerData()?.missingCharacterIds?.Contains(character.ID) == true;
+        if (panel.nameText != null && (isMissing || IsRevivalRequired(character)))
+            panel.nameText.text = character.Name + (isMissing ? " (실종)" : " (가사상태)");
+        if (isMissing && panel.btnEquipment != null) panel.btnEquipment.interactable = false;
         WireCardSelection(cardObject, character, characterManager);
 
         Image panelImage = cardObject.GetComponent<Image>();
@@ -530,6 +551,8 @@ public class TownCharacterManagementPanel : MonoBehaviour
             PlayerData player = PlayerManager.Instance.GetCurrentPlayerData();
             bool hasOtherCharacter = character != null && player?.characterIds?.Exists(
                 id => !string.IsNullOrEmpty(id) && id != character.ID) == true;
+            if (character != null && player?.missingCharacterIds?.Contains(character.ID) == true)
+                hasOtherCharacter |= player.missingCharacterIds.Exists(id => !string.IsNullOrEmpty(id) && id != character.ID);
             bool canDismiss = !showingExternalCharacters && !showingExpeditionParty && character != null &&
                 PlayerManager.Instance.CanManageCompany && hasOtherCharacter;
             dismissButton.interactable = canDismiss;
@@ -544,7 +567,9 @@ public class TownCharacterManagementPanel : MonoBehaviour
         }
 
         SetText(selectedNameText, character != null
-            ? character.Name + (IsRevivalRequired(character) ? " (가사상태)" : "")
+            ? character.Name + (!showingExternalCharacters && !showingExpeditionParty &&
+                PlayerManager.Instance.GetCurrentPlayerData()?.missingCharacterIds?.Contains(character.ID) == true
+                ? " (실종)" : IsRevivalRequired(character) ? " (가사상태)" : "")
             : "캐릭터를 선택하세요");
         RefreshRevival();
 
@@ -1248,6 +1273,7 @@ public class TownCharacterManagementPanel : MonoBehaviour
 
     private void Clear()
     {
+        rosterBuildVersion++;
         if (content != null)
         {
             foreach (Transform child in content)

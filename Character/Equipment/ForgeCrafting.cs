@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
 
@@ -119,7 +119,8 @@ public static class ForgeCrafting
         player.accountStorage.RemoveAll(slot => slot == null || slot.count <= 0);
         player.generatedEquipments ??= new List<GeneratedEquipmentData>();
         player.generatedEquipments.Add(generated);
-        player.accountStorage.Add(new InventorySlotData { itemUid = equipment.uid, count = 1, equipmentInstanceId = generated.instanceId });
+        var output = new InventorySlotData { itemUid = equipment.uid, count = 1, equipmentInstanceId = generated.instanceId };
+        player.accountStorage.Add(output);
         player.gold -= equipment.craftingGoldCost;
         if (!PlayerManager.Instance.TrySavePlayerData())
         {
@@ -133,6 +134,7 @@ public static class ForgeCrafting
             return false;
         }
         SharedInventoryUtility.NotifyInventoryChanged();
+        UIManager.Instance?.ShowItemPickup(output);
         message = $"{generated.generatedName} · 품질 {generated.qualityPercent}% 제작 완료 · 용병단 창고에 보관했습니다.";
         return true;
     }

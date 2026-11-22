@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using FishNet.Broadcast;
@@ -40,6 +40,7 @@ public partial class MultiplayerSession
         public Dictionary<string, int> travelGold = new();
         public Dictionary<string, int> supplies = new();
         public Dictionary<string, int> supplyCapacities = new();
+        public Dictionary<string, int> bagCapacities = new();
     }
 
     public struct FormationMessage : IBroadcast
@@ -51,6 +52,7 @@ public partial class MultiplayerSession
         public int travelGold;
         public int supplies;
         public int supplyCapacity;
+        public int bagCapacity;
     }
 
     public FormationState Formation { get; private set; } = new();
@@ -73,9 +75,10 @@ public partial class MultiplayerSession
         int remaining = Mathf.Clamp(player.supplies, 0, player.SupplyCapacity);
         if (Formation.travelGold.TryGetValue(LocalProfileId, out int current) && current == amount &&
             Formation.supplies.TryGetValue(LocalProfileId, out int supply) && supply == remaining &&
-            Formation.supplyCapacities.TryGetValue(LocalProfileId, out int capacity) && capacity == player.SupplyCapacity) return;
+            Formation.supplyCapacities.TryGetValue(LocalProfileId, out int capacity) && capacity == player.SupplyCapacity &&
+            Formation.bagCapacities.TryGetValue(LocalProfileId, out int bagCapacity) && bagCapacity == player.ExpeditionBagCapacity) return;
         networkManager.ClientManager.Broadcast(new FormationMessage
-        { revision = Formation.revision, travelGoldOnly = true, travelGold = amount, supplies = remaining, supplyCapacity = player.SupplyCapacity });
+        { revision = Formation.revision, travelGoldOnly = true, travelGold = amount, supplies = remaining, supplyCapacity = player.SupplyCapacity, bagCapacity = player.ExpeditionBagCapacity });
     }
 
     public void SelectQuest(QuestDef quest)
@@ -87,6 +90,7 @@ public partial class MultiplayerSession
         serverFormation.travelGold.Clear();
         serverFormation.supplies.Clear();
         serverFormation.supplyCapacities.Clear();
+        serverFormation.bagCapacities.Clear();
         InvalidateReady();
         if (members.Count > 0) PublishMembers();
     }
@@ -110,7 +114,7 @@ public partial class MultiplayerSession
         }
         networkManager.ClientManager.Broadcast(new FormationMessage
         {
-            revision = Formation.revision, slots = JsonConvert.SerializeObject(slots)
+            revision = Formation.revision, slots = JsonConvert.SerializeObject(slots), bagCapacity = player.ExpeditionBagCapacity
         });
     }
 
@@ -127,6 +131,8 @@ public partial class MultiplayerSession
     {
         if (serverExpedition != null || resumeCheckpoint != null) return;
         if (!members.TryGetValue(connection.ClientId, out var member) || serverFormation.quest == null) return;
+        if (string.IsNullOrEmpty(message.removeCharacterId) &&
+            !CompanyFacilitySettings.Current.facilities[(int)CompanyFacilityType.ExpeditionBag].levels.Any(l => l.capacity == message.bagCapacity)) return;
         if (message.travelGoldOnly)
         {
             if (serverFormation.friendly != null || message.travelGold < 0 ||
@@ -135,7 +141,8 @@ public partial class MultiplayerSession
                 !CompanyFacilitySettings.Current.facilities[(int)CompanyFacilityType.SupplyPouch].levels.Any(l => l.capacity == message.supplyCapacity)) return;
             if (serverFormation.travelGold.TryGetValue(member.profileId, out int current) && current == message.travelGold &&
                 serverFormation.supplies.TryGetValue(member.profileId, out int supply) && supply == message.supplies &&
-                serverFormation.supplyCapacities.TryGetValue(member.profileId, out int capacity) && capacity == message.supplyCapacity) return;
+                serverFormation.supplyCapacities.TryGetValue(member.profileId, out int capacity) && capacity == message.supplyCapacity &&
+                serverFormation.bagCapacities.TryGetValue(member.profileId, out int bagCapacity) && bagCapacity == message.bagCapacity) return;
             serverFormation.travelGold[member.profileId] = message.travelGold;
             serverFormation.supplies[member.profileId] = message.supplies;
             serverFormation.supplyCapacities[member.profileId] = message.supplyCapacity;
@@ -203,6 +210,7 @@ public partial class MultiplayerSession
             serverFormation.slots.RemoveAll(slot => slot.ownerId == member.profileId);
             serverFormation.slots.InsertRange(insertIndex < 0 ? serverFormation.slots.Count : insertIndex, submitted);
         }
+        if (string.IsNullOrEmpty(message.removeCharacterId)) serverFormation.bagCapacities[member.profileId] = message.bagCapacity;
         InvalidateReady();
         PublishMembers();
     }
@@ -254,7 +262,8 @@ public partial class MultiplayerSession
             }).ToList();
         string json = JsonConvert.SerializeObject(slots);
         if (json == JsonConvert.SerializeObject(Formation.slots.Where(slot => slot.ownerId == LocalProfileId))) return;
-        networkManager.ClientManager.Broadcast(new FormationMessage { revision = Formation.revision, slots = json });
+        networkManager.ClientManager.Broadcast(new FormationMessage { revision = Formation.revision, slots = json,
+            bagCapacity = PlayerManager.Instance.GetCurrentPlayerData().ExpeditionBagCapacity });
     }
 
     public bool CanReady(out string reason)
@@ -318,8 +327,8 @@ public partial class MultiplayerSession
                     if (IsHost && (!Formation.supplies.TryGetValue(LocalProfileId, out int supply) || supply != Mathf.Clamp(player.supplies, 0, player.SupplyCapacity) ||
                         !Formation.supplyCapacities.TryGetValue(LocalProfileId, out int capacity) || capacity != player.SupplyCapacity))
                         reason = "보급품 정보를 동기화하고 있습니다. 잠시 후 다시 시도하세요.";
-                    else if (player.expeditionStorage?.Count(s => s != null && s.itemUid > 0 && s.count > 0) >= SharedInventoryUtility.ExpeditionStorageCapacity)
-                        reason = "보급품 주머니 자리가 필요합니다. 원정 물품을 19칸 이하로 정리하세요.";
+                    else if (player.expeditionStorage?.Count(s => s != null && s.itemUid > 0 && s.count > 0) >= player.ExpeditionBagCapacity)
+                        reason = $"보급품 주머니 자리가 필요합니다. 원정 물품을 {player.ExpeditionBagCapacity - 1}칸 이하로 정리하세요.";
                     else if ((long)player.gold < (long)pay + travel + (IsHost ? player.SupplyRefillCost : 0))
                         reason = "출전 수당·보급 충전비·반입 여비를 지급할 금고 골드가 부족합니다.";
                 }
@@ -342,6 +351,12 @@ public partial class MultiplayerSession
             if (!Formation.friendly.participants.All(p => p.locked && p.accepted))
             { reason = "모든 참가자가 내기를 잠그고 최종 수락해야 합니다."; return false; }
             return true;
+        }
+        if (Formation.savedExpeditionId == null && Formation.quest != null &&
+            Formation.slots.Count > Mathf.Clamp(Formation.quest.recommendedPartySize, 1, 4))
+        {
+            reason = $"이 의뢰는 최대 {Mathf.Clamp(Formation.quest.recommendedPartySize, 1, 4)}명까지 출발할 수 있습니다.";
+            return false;
         }
         if (resumeCheckpoint != null && resumeCheckpoint.players.Any(player => !Formation.members.Exists(member => member.ownerId == player.ownerId)))
         {

@@ -132,7 +132,7 @@ public class InventoryItemActionMenuUI : MonoBehaviour
         if (appraiseButton != null)
         {
             appraiseButton.gameObject.SetActive(canAppraise);
-            appraiseButton.interactable = canAppraise && targets.Count > 0;
+            appraiseButton.interactable = canAppraise && targets.Exists(target => target.character.IsAlive);
         }
 
         if (useOrEquipButton != null)
@@ -206,6 +206,8 @@ public class InventoryItemActionMenuUI : MonoBehaviour
 
         foreach (CharacterManager target in targets)
         {
+            if (targetAction == appraiseRequested && !target.character.IsAlive)
+                continue;
             Button button = Instantiate(targetButtonTemplate, targetContent);
             button.gameObject.SetActive(true);
 
@@ -223,6 +225,12 @@ public class InventoryItemActionMenuUI : MonoBehaviour
                 GameDataRegistry.Instance.GetItem(selectedSlot.itemUid) is ConsumableDefinitionSO definition)
             {
                 var potion = PotionEffects.Resolve(selectedSlot, definition);
+                if (selectedSlot.IsMonsterEssence())
+                {
+                    button.interactable = SharedInventoryUtility.CanUseMonsterEssence(target.character, selectedSlot, out string reason);
+                    if (!button.interactable && label != null)
+                        label.text = $"{target.character.Name} · {reason}";
+                }
                 if (potion != null)
                     button.interactable = PotionEffects.CanUse(target.character, potion) &&
                         TurnManager.Instance?.IsBattleInProgress != true &&
@@ -237,7 +245,7 @@ public class InventoryItemActionMenuUI : MonoBehaviour
 
         if (targetPanel != null)
         {
-            float height = Mathf.Clamp(44f + targets.Count * 36f, 80f, 300f);
+            float height = Mathf.Clamp(44f + targetButtons.Count * 36f, 80f, 300f);
             targetPanel.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, height);
         }
     }

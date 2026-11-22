@@ -15,6 +15,8 @@ public class MonsterBaseSO : ScriptableObject
     public GameObject modelPrefab;
     public ScriptableObject_AnimComposer guardComposer;
     public ScriptableObject_AnimComposer evadeComposer;
+    [Min(0f)] public float movementSpeedAtUnitScale;
+    [Min(0.1f)] public float movementAnimationSpeed = 1.5f;
 
     [Header("Stage Tags")]
     public List<string> tags = new();

@@ -142,9 +142,13 @@ public class DispatchData
     public int requiredNodes;
     public int progress;
     public bool returned;
+    public bool repeat;
+    public int completedRuns;
+    public List<InventorySlotData> bankedRewards = new();
+    public string repeatStopReason;
     public List<string> creditedNodes = new();
     public List<InventorySlotData> rewards = new();
     public bool Complete => progress >= requiredNodes;
 }
 
-public enum DispatchAction { Return, Claim, Cancel }
+public enum DispatchAction { Return, Claim, Cancel, StopRepeat }

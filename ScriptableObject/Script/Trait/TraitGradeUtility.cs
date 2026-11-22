@@ -74,7 +74,7 @@ public static class TraitGradeUtility
         if (traits == null || def == null)
             return false;
 
-        int addPoint = GetGradeValue(def.canGradeUp ? acquiredGrade : def.defaultAcquireGrade);
+        int addPoint = GetGradeValue(def.canGradeUp && (int)acquiredGrade > (int)def.defaultAcquireGrade ? acquiredGrade : def.defaultAcquireGrade);
 
         TraitRuntimeData owned = traits.Find(t => t.traitId == def.id);
 

@@ -323,12 +323,12 @@ public class InventoryItemTooltipUI : MonoBehaviour
 
             if (skill != null)
             {
-                return $"사용하면 선택한 캐릭터가 {skill.skillName} 스킬을 습득합니다.\n\n" +
+                return $"{skill.description?.Trim()}\n\n" +
                        $"습득 조건: {skill.GetAcquisitionRequirementText()}";
             }
         }
 
-        if (item is MaterialDefinitionSO) return item.description + "\n\n" + TooltipManager.MaterialDescription(slot);
+        if (item is MaterialDefinitionSO) return TooltipManager.MaterialDescription(slot, false);
         if (item is ConsumableDefinitionSO consumable)
         {
             var potion = PotionEffects.Resolve(slot, consumable);
@@ -647,10 +647,11 @@ public class InventoryItemTooltipUI : MonoBehaviour
         AppendValue(builder, "지도 탐지 범위", candidate.MapDetectionRange, current.MapDetectionRange, compare);
         AppendValue(builder, "골드 획득률", candidate.GoldAcquisitionRateBonus, current.GoldAcquisitionRateBonus, compare, "%");
         AppendValue(builder, "아이템 드롭률", candidate.ItemDropRateBonus, current.ItemDropRateBonus, compare, "%");
+        AppendValue(builder, "이동력", candidate.Movement, current.Movement, compare);
         AppendValue(builder, "처치 시 체력 회복", candidate.KillHpRecovery, current.KillHpRecovery, compare);
         AppendValue(builder, "처치 시 지구력 회복", candidate.KillStaminaRecovery, current.KillStaminaRecovery, compare);
         AppendValue(builder, "처치 시 정신력 회복", candidate.KillMentalityRecovery, current.KillMentalityRecovery, compare);
-        AppendValue(builder, "스킬 시전 속도", candidate.SkillActivationSpeedBonus, current.SkillActivationSpeedBonus, compare, "%");
+        AppendValue(builder, "공격·시전 속도", candidate.SkillActivationSpeedBonus, current.SkillActivationSpeedBonus, compare, "%");
         AppendValue(builder, "개인 휴식 HP 회복", candidate.PersonalRestHpRecoveryBonus, current.PersonalRestHpRecoveryBonus, compare, "%p");
         AppendValue(builder, "개인 휴식 사기 회복", candidate.PersonalRestMoraleRecoveryBonus, current.PersonalRestMoraleRecoveryBonus, compare, "%p");
         AppendValue(builder, "원정대 휴식 HP 회복", candidate.PartyRestHpRecoveryBonus, current.PartyRestHpRecoveryBonus, compare, "%p");

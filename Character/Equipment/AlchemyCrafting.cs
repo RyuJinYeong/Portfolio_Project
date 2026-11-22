@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using UnityEngine;
@@ -209,6 +209,7 @@ public static class AlchemyCrafting
             return false;
         }
         SharedInventoryUtility.NotifyInventoryChanged();
+        UIManager.Instance?.ShowItemPickup(output);
         message = $"{potion.generatedName} ×{bottles} · {potion.grade}급 · {potion.QualityText} 제조 완료";
         return true;
     }
@@ -388,6 +389,7 @@ public static class AlchemyCrafting
             return false;
         }
         SharedInventoryUtility.NotifyInventoryChanged();
+        UIManager.Instance?.ShowItemPickup(output);
         message = $"{recipe.result.itemName} ({potion.grade}) 제작 완료\n" + PotionEffects.Describe(potion);
         return true;
     }

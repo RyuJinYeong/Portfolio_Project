@@ -730,6 +730,7 @@ public class CharacterCustomization : MonoBehaviour
             return false;
         }
 
+        activatedWeaponVisuals.Add(weaponVisual.gameObject);
         ActivateSelfAndParentsUntil(weaponVisual, weaponRoot);
         weaponVisual.gameObject.SetActive(true);
 
@@ -864,8 +865,13 @@ public class CharacterCustomization : MonoBehaviour
         }
     }
 
+    private readonly System.Collections.Generic.List<GameObject> activatedWeaponVisuals = new();
+
     private void DeactivateAllWeapons()
     {
+        foreach (var visual in activatedWeaponVisuals)
+            if (visual != null) visual.SetActive(false);
+        activatedWeaponVisuals.Clear();
         SetAllActive(bows, false);
         SetAllActive(shields, false);
         SetAllActive(staffs, false);

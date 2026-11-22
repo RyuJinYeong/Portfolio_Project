@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
@@ -59,6 +59,7 @@ public class GameManager : MonoBehaviour
     // 테스트/전투 시작 전에 깨끗하게
     public void ResetRoster()
     {
+        SpawnPointManager.Instance?.ClearTerrain();
         allCharacters.RemoveAll(c => c == null);
         allCharacters.Clear();
         Debug.Log("[GM] 로스터 초기화");
@@ -208,6 +209,7 @@ public class GameManager : MonoBehaviour
 
     void ClearSpawnedUnits()
     {
+        SpawnPointManager.Instance?.ClearTerrain();
         foreach (var cm in allCharacters)
             if (cm) Destroy(cm.gameObject);
         allCharacters.Clear();
@@ -338,6 +340,7 @@ public class GameManager : MonoBehaviour
         QuestRouteNode currentRouteNode = activeQuest != null
             ? QuestManager.Instance.GetCurrentRouteNode()
             : null;
+
 
         if (activeQuest != null &&
             activeQuest.status == QuestStatus.Active &&
@@ -518,7 +521,7 @@ public class GameManager : MonoBehaviour
 
         QuestStageDefinitionSO stage = GameDataRegistry.Instance.GetQuestStage(quest.stageKey);
 
-        if (normalMonsterIds.Count == 0)
+        if (!quest.isGreedDungeon && normalMonsterIds.Count == 0)
         {
             foreach (MonsterRoleSO role in GameDataRegistry.Instance.GetMonsterRolesByTypeAndTags(
                          CharacterType.Normal,
@@ -532,7 +535,7 @@ public class GameManager : MonoBehaviour
         var runtime = QuestManager.Instance.active;
         var condition = runtime.greed == null && !runtime.stageConditionRemoved
             ? GameDataRegistry.Instance.GetStatusEffect(quest.stageConditionId) : null;
-        if ((routeNode.type == QuestRouteNodeType.Elite ||
+        if (!quest.isGreedDungeon && (routeNode.type == QuestRouteNodeType.Elite ||
              (routeNode.type == QuestRouteNodeType.Boss && condition?.bossNodeEliteCount > 0)) &&
             eliteMonsterIds.Count == 0)
         {
@@ -704,6 +707,30 @@ public class GameManager : MonoBehaviour
             SignalRosterReady();
     }
 
+    internal bool SpawnNestRat(int cell, int seed, int roleId = 11200)
+    {
+        var role = GameDataRegistry.Instance.GetMonsterRole(roleId);
+        if (role == null) return false;
+        var data = MonsterGenerator.Generate(role, QuestManager.Instance?.active?.def?.recommendedLevel ?? 1, seed);
+        return data != null && SpawnTerrainReinforcement(data, cell) != null;
+    }
+
+    internal CharacterManager SpawnTerrainReinforcement(CharacterData data, int cell)
+    {
+        var board = SpawnPointManager.Instance;
+        if (!board || !board.TryCellPosition(cell, out var at)) return null;
+        var point = board.GetFormationSpawnPoint(false, true, cell % FormationUtility.LaneCount);
+        if (!point) return null;
+        int count = allCharacters.Count;
+        SpawnEnemy(data, point, true);
+        if (allCharacters.Count == count) return null;
+        var unit = allCharacters[count];
+        unit.battleCell = cell;
+        unit.transform.position = at;
+        unit.battlePresentationHandler?.CaptureHomePose();
+        return unit;
+    }
+
     public void SpawnSharedBattle(List<MultiplayerSession.SharedMonster> monsters)
     {
         var formation = new PlayerData();
@@ -810,6 +837,13 @@ public class GameManager : MonoBehaviour
                 ? QuestManager.Instance.active
                 : null;
 
+        if (activeQuest?.def?.isGreedDungeon == true && stageType != "Town")
+        {
+            GreedDungeon.ConfigureStage(activeQuest);
+            stageType = activeQuest.stageKey;
+            var player = PlayerManager.Instance?.GetCurrentPlayerData();
+            if (player != null) player.currentStage = stageType;
+        }
         if (activeQuest != null &&
             activeQuest.status == QuestStatus.Active &&
             activeQuest.def != null &&

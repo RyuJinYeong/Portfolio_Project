@@ -78,11 +78,19 @@ public static class QuestEncounterResolver
             return resolution;
         }
 
+        var currentNode = QuestManager.Instance?.GetCurrentRouteNode();
+        if (outcome.routeHint != QuestEncounterRouteHint.None && currentNode?.encounterResolved == true)
+        {
+            resolution.message = "이미 봉헌물을 받았습니다.";
+            return resolution;
+        }
+
         List<CharacterManager> targets = GetTargets(
             outcome.targetScope,
             selectedCharacter,
             outcome.effectType == QuestEncounterEffectType.RandomPermanentStat);
-        if (rest != null && outcome.effectType == QuestEncounterEffectType.RecoverResources &&
+        if (rest != null && (outcome.effectType == QuestEncounterEffectType.RecoverResources ||
+                            outcome.effectType == QuestEncounterEffectType.FirstAid) &&
             QuestManager.Instance.active.partyCharacterIds.Any(id => !targets.Exists(m => m.character.ID == id)))
         {
             resolution.retryChoice = true;
@@ -120,12 +128,28 @@ public static class QuestEncounterResolver
                 RecoverResources(targets, Mathf.Clamp(outcome.recoveryPercent, 0, 100));
                 break;
 
+            case QuestEncounterEffectType.FirstAid:
+                RecoverResources(targets, Mathf.Clamp(outcome.recoveryPercent, 0, 100), true);
+                break;
+
             case QuestEncounterEffectType.TemporaryStatModifier:
                 ApplyTemporaryEffect(outcome, targets);
                 break;
 
             case QuestEncounterEffectType.RandomEquipment:
                 itemName = AddRandomEquipment(outcome);
+                break;
+
+            case QuestEncounterEffectType.RefillCampSupplies:
+                if (!TryGetCampRefill(shared, out string supplyOwner, out int current, out _, out int filled))
+                {
+                    resolution.retryChoice = true;
+                    resolution.message = "원정대 보급품 정보를 확인할 수 없습니다.";
+                    return resolution;
+                }
+                amount = filled - current;
+                if (shared != null) shared.supplies[supplyOwner] = filled;
+                else { player.supplies = filled; SharedInventoryUtility.NotifyInventoryChanged(); }
                 break;
 
             case QuestEncounterEffectType.StartBattle:
@@ -176,6 +200,13 @@ public static class QuestEncounterResolver
                 ? "\n추가 재료는 원정 창고 공간 또는 보급품 부족으로 챙기지 못했습니다."
                 : $"\n추가 보급품: {bonus}";
         }
+        if (outcome.routeHint != QuestEncounterRouteHint.None && currentNode != null)
+        {
+            currentNode.encounterResolved = true;
+            var discovered = QuestManager.RevealEncounterDestination(QuestManager.Instance.active, outcome.routeHint);
+            resultMessage += discovered == null ? "\n앞길에 새로 밝힐 해당 지점이 없습니다."
+                : $"\n경로 지도에 {(outcome.routeHint == QuestEncounterRouteHint.Combat ? "전투" : "비전투")} 지점 하나를 표시했습니다.";
+        }
         string learnedSkillName = checkSucceeded ? TryLearnRandomSkill(choice, selectedCharacter) : string.Empty;
 
         if (!string.IsNullOrEmpty(learnedSkillName))
@@ -218,6 +249,16 @@ public static class QuestEncounterResolver
     {
         message = string.Empty;
         if (choice == null) { message = "선택지 정보를 불러올 수 없습니다."; return false; }
+        if (choice.outcomes?.Exists(o => o?.effectType == QuestEncounterEffectType.FirstAid) == true &&
+            !GetTargets(QuestEncounterTargetScope.WholeParty, null, false).Exists(m =>
+                !m.character.IsAlive || m.character.CurrentHp <= 0))
+        { message = "응급처치가 필요한 쓰러진 단원이 없습니다."; return false; }
+        if (choice.outcomes?.Exists(o => o?.effectType == QuestEncounterEffectType.RefillCampSupplies) == true)
+        {
+            if (!TryGetCampRefill(shared, out _, out int current, out int capacity, out int filled))
+            { message = "원정대 보급품 정보를 확인할 수 없습니다."; return false; }
+            message = $"보급품 {current} → {filled} / {capacity}";
+        }
         if (choice.supplyCostPerMember <= 0) return true;
         if (QuestManager.Instance?.GetCurrentRouteNode()?.type != QuestRouteNodeType.Rest)
         { message = "야영은 쉼터에서만 가능합니다."; return false; }
@@ -238,6 +279,31 @@ public static class QuestEncounterResolver
         message = $"보급품 {cost} 필요 / 잔여 {player?.supplies ?? 0}";
         if (player == null || count == 0) { message = "원정대 정보를 불러올 수 없습니다."; return false; }
         if (player.supplies < cost) { message += " (부족)"; return false; }
+        return true;
+    }
+
+    private static bool TryGetCampRefill(MultiplayerSession.ExpeditionState shared, out string owner,
+        out int current, out int capacity, out int filled)
+    {
+        owner = null;
+        current = capacity = filled = 0;
+        var camp = GameDataRegistry.Instance?.GetQuestEncounter("common_safe_rest")?.choices?.Find(c => c != null && c.supplyCostPerMember > 0);
+        int members = shared != null ? shared.party.Count : QuestManager.Instance?.active?.partyCharacterIds?.Count ?? 0;
+        if (members == 0 || camp == null) return false;
+        if (shared != null)
+        {
+            owner = shared.players?.Find(p => p.host)?.ownerId;
+            if (string.IsNullOrEmpty(owner) || !shared.supplies.TryGetValue(owner, out current) ||
+                !shared.supplyCapacities.TryGetValue(owner, out capacity)) return false;
+        }
+        else
+        {
+            var player = PlayerManager.Instance?.GetCurrentPlayerData();
+            if (player == null) return false;
+            current = player.supplies;
+            capacity = player.SupplyCapacity;
+        }
+        filled = (int)System.Math.Min(capacity, current + GetSupplyCost(camp, members));
         return true;
     }
 
@@ -563,7 +629,7 @@ public static class QuestEncounterResolver
         }
     }
 
-    private static void RecoverResources(List<CharacterManager> targets, int recoveryPercent)
+    private static void RecoverResources(List<CharacterManager> targets, int recoveryPercent, bool firstAid = false)
     {
         bool isRest = QuestManager.Instance?.GetCurrentRouteNode()?.type == QuestRouteNodeType.Rest;
         int partyHpBonus = 0;
@@ -602,14 +668,16 @@ public static class QuestEncounterResolver
         {
             CharacterData character = manager.character;
             bool wasDead = !character.IsAlive || character.CurrentHp <= 0;
-            int hpPercent = isRest ? Mathf.Clamp(recoveryPercent +
+            if (isRest && wasDead && !firstAid) continue;
+            int resourcePercent = firstAid && wasDead ? 25 : recoveryPercent;
+            int hpPercent = firstAid && wasDead ? 25 : isRest ? Mathf.Clamp(recoveryPercent +
                 partyHpBonus + character.FinalSpecialStats.PersonalRestHpRecoveryBonus, 0, 100) : recoveryPercent;
             int hpRecovery = (int)(((long)character.FinalStats.MaxHp * hpPercent + 99) / 100);
-            if (GreedDungeon.IsActive && wasDead) continue;
+            if (GreedDungeon.IsActive && wasDead && !isRest && !firstAid) continue;
             hpRecovery = hpRecovery * StatusEffectProcessor.ExpeditionRecoveryPercent(character, false, true) / 100;
             if (wasDead) hpRecovery = Mathf.Max(1, hpRecovery);
-            int staminaRecovery = (int)(((long)character.FinalStats.MaxStamina * recoveryPercent + 99) / 100);
-            int mentalityRecovery = (int)(((long)character.FinalStats.MaxMentality * recoveryPercent + 99) / 100);
+            int staminaRecovery = (int)(((long)character.FinalStats.MaxStamina * resourcePercent + 99) / 100);
+            int mentalityRecovery = (int)(((long)character.FinalStats.MaxMentality * resourcePercent + 99) / 100);
 
             character.CurrentHp = wasDead
                 ? hpRecovery
@@ -689,7 +757,7 @@ public static class QuestEncounterResolver
             (int)EquipmentRarity.Common,
             (int)EquipmentRarity.Legendary);
         EquipmentRarity rarity = (EquipmentRarity)Random.Range(
-            (int)EquipmentRarity.Common,
+            Mathf.Clamp((int)outcome.minEquipmentRarity, (int)EquipmentRarity.Common, maximumRarity),
             maximumRarity + 1);
         GeneratedEquipmentData generated = EquipmentGenerator.Generate(definition, rarity);
 

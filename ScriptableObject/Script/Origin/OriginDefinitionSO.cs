@@ -43,6 +43,8 @@ public class OriginDefinitionSO : ScriptableObject
 
         data.DefaultCounterSkill = defaultCounterSkillUid;
 
+        if (id == 1006)
+            MercenaryGenerator.ApplyGuaranteedUnknownOriginTrait(data, new System.Random(Random.Range(0, int.MaxValue)), aptitudeOnly: true);
         StartingEquipmentApplier.ApplyStartingEquipmentSlots(data, initialEquipmentSlots);
 
         return data;
@@ -115,6 +117,11 @@ public class OriginDefinitionSO : ScriptableObject
         if (data == null || initialTraitIds == null)
             return;
 
+        if (id == 1005 && !initialTraitIds.Exists(TraitGenerationUtility.IsElementalAptitude))
+        {
+            var aptitude = GameDataRegistry.Instance.GetTrait(Random.Range(1010, 1013));
+            if (aptitude != null) TraitGradeUtility.AddTrait(data.Traits, aptitude, aptitude.defaultAcquireGrade);
+        }
         foreach (int traitId in initialTraitIds)
         {
             TraitDefinitionSO trait = GameDataRegistry.Instance.GetTrait(traitId);

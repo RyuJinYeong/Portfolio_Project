@@ -58,13 +58,19 @@ public static class GreedDungeon
         GameDataRegistry.Instance?.GetEquipmentsByTier(tier).FindAll(e => e != null && e.canDrop && !e.isUnique)
         ?? new List<EquipmentDefinitionSO>();
 
-    public static List<QuestStageDefinitionSO> AvailableStages(int tier) =>
-        GameDataRegistry.Instance.GetAllQuestStages().FindAll(stage => stage != null &&
-            stage.mapPrefabs?.Exists(map => map != null) == true &&
-            GameDataRegistry.Instance.GetMonsterRolesByTypeAndTags(CharacterType.Normal, stage.monsterTags)
-                .Exists(role => role.minGreedTier <= tier && role.maxGreedTier >= tier) &&
-            GameDataRegistry.Instance.GetMonsterRolesByTypeAndTags(CharacterType.Elite, stage.monsterTags)
-                .Exists(role => role.minGreedTier <= tier && role.maxGreedTier >= tier));
+    private static IEnumerable<MonsterRoleSO> MonsterPool(int tier) =>
+        GameDataRegistry.Instance.GetAllMonsterRoles().Where(role => role != null && role.baseMonster != null &&
+            role.baseMonster.tags?.Contains("Bandit") != true && role.minGreedTier <= tier && role.maxGreedTier >= tier &&
+            (role.characterType == CharacterType.Normal || role.characterType == CharacterType.Elite));
+
+    public static List<QuestStageDefinitionSO> AvailableStages(int tier)
+    {
+        var stage = GameDataRegistry.Instance.GetQuestStage("Dungeon");
+        var roles = MonsterPool(tier);
+        if (stage?.mapPrefabs?.Exists(map => map != null) == true && roles.Any(r => r.characterType == CharacterType.Normal) &&
+            roles.Any(r => r.characterType == CharacterType.Elite)) return new List<QuestStageDefinitionSO> { stage };
+        return new List<QuestStageDefinitionSO>();
+    }
 
     public static int GetTicketUid(int tier) => tier >= 1 && tier <= 5 ? TicketUid + tier - 1 : 0;
     public static int GetTicketTier(int uid) => uid >= TicketUid && uid < TicketUid + 5 ? uid - TicketUid + 1 : 0;
@@ -96,6 +102,21 @@ public static class GreedDungeon
         return true;
     }
 
+    public static void ConfigureStage(ActiveQuestRuntime runtime)
+    {
+        if (runtime?.def?.isGreedDungeon != true) return;
+        runtime.stageKey = runtime.def.stageKey = "Dungeon";
+        runtime.def.mapPrefabIndex = 0;
+        runtime.def.enemyPool ??= new List<MonsterSpawn>();
+        runtime.def.enemyPool.Clear();
+        foreach (var role in MonsterPool(runtime.def.tier))
+            runtime.def.enemyPool.Add(new MonsterSpawn { monsterUid = role.id, count = 1 });
+        int maps = GameDataRegistry.Instance.GetQuestStage("Dungeon")?.mapPrefabs?.Count ?? 0;
+        if (runtime.routeNodes != null)
+            foreach (var node in runtime.routeNodes)
+                if (node != null && (node.mapPrefabIndex < 0 || node.mapPrefabIndex >= maps)) node.mapPrefabIndex = 0;
+    }
+
     public static void BuildRoute(ActiveQuestRuntime runtime)
     {
         runtime.greed ??= new GreedDungeonState();
@@ -103,17 +124,7 @@ public static class GreedDungeon
         var state = runtime.greed;
         int start = state.floor * 100;
         var random = new System.Random(runtime.def.seed ^ start);
-        var stages = AvailableStages(runtime.def.tier);
-        if (stages.Count > 0)
-        {
-            var stage = stages[random.Next(stages.Count)];
-            runtime.stageKey = runtime.def.stageKey = stage.stageKey;
-            runtime.def.enemyPool.Clear();
-            foreach (var role in GameDataRegistry.Instance.GetMonsterRolesByTypeAndTags(CharacterType.Normal, stage.monsterTags)
-                .Concat(GameDataRegistry.Instance.GetMonsterRolesByTypeAndTags(CharacterType.Elite, stage.monsterTags)))
-                if (role.minGreedTier <= runtime.def.tier && role.maxGreedTier >= runtime.def.tier)
-                    runtime.def.enemyPool.Add(new MonsterSpawn { monsterUid = role.id, count = 1 });
-        }
+        ConfigureStage(runtime);
         int maps = GameDataRegistry.Instance.GetQuestStage(runtime.stageKey)?.mapPrefabs?.Count ?? 0;
         runtime.routeNodes = new List<QuestRouteNode>();
         QuestRouteNode Add(int depth, int column, QuestRouteNodeType type)
@@ -362,23 +373,18 @@ public static class GreedDungeon
         {
             int before = runtime.expeditionStatuses?.Find(e => e.statusEffectId == statusId)?.stack ?? 0;
             int after = preview.expeditionStatuses?.Find(e => e.statusEffectId == statusId)?.stack ?? 0;
-            text += $"\n\n{definition.statusName}\n{StatusEffectProcessor.ExpeditionEffectText(definition, before)} → {StatusEffectProcessor.ExpeditionEffectText(definition, after)}";
-            var delta = definition.expeditionFlatStats;
-            if (delta != null && (delta.MentalityRecovery < 0 || delta.StaminaRecovery < 0))
-            {
-                var party = runtime.partyCharacterIds.Select(id => GameManager.Instance?.GetAllCharacters().Find(m => m?.character?.ID == id)
-                    ?? CharacterPoolManager.Instance?.Get(id)).Where(m => m?.character != null);
-                text += "\n" + string.Join(" / ", party.Select(m => {
-                    int value = delta.MentalityRecovery < 0 ? m.character.FinalStats.MentalityRecovery : m.character.FinalStats.StaminaRecovery;
-                    int change = (delta.MentalityRecovery < 0 ? delta.MentalityRecovery : delta.StaminaRecovery) * (after - before);
-                    return $"{m.character.Name} {value}→{Mathf.Max(0, value + change)}"; }));
-            }
+            string effect = !string.IsNullOrEmpty(definition.expeditionEffectFormat)
+                ? definition.expeditionEffectFormat.Replace(" +{0}", "\n+{0}").Replace(" −{0}", "\n−{0}")
+                    .Replace("−{0}", $"-{before} -> -{after}")
+                    .Replace("+{0}", $"+{before} -> +{after}").Replace("{0}", $"{before} -> {after}")
+                : $"{before} → {after}중첩";
+            text += $"\n\n[불이익] {definition.statusName}\n{effect}";
         }
         else if (choice.penalty == 13)
-            text += $"\n\n일반 노드 정예 전환 +{state.penalties[13]}%p → +{next.penalties[13]}%p\n경로별 일반 전투 1회 유지";
+            text += $"\n\n[불이익] 정예 증가\n일반 전투의 정예 전환율\n+{state.penalties[13]}%p → +{next.penalties[13]}%p";
         else if (choice.penalty == 14)
-            text += $"\n\n일반 전투 추가 몬스터 {state.penalties[14]} → {next.penalties[14]}마리 (최대 5마리)";
-        return text;
+            text += $"\n\n[불이익] 증원\n일반 전투 추가 몬스터\n{state.penalties[14]} → {next.penalties[14]}마리 (최대 5마리)";
+        return "[보상]\n" + text.Replace("→", "->").Replace("−", "-");
     }
 
     public static bool Descend(ActiveQuestRuntime runtime, int index)
@@ -559,10 +565,12 @@ public static class GreedDungeon
         if (!PlayerManager.Instance.CommitSharedResult("greed:" + runtime.def.id, SaveMapper.ToDto(player), characters))
         {
             PlayerManager.Instance.SetCurrentPlayerData(SaveMapper.FromDto(before));
+            qm.active = runtime;
             foreach (var pair in beforeCharacters) pair.Key.character = pair.Value;
             UIManager.Instance?.greedDungeonPanel?.Open();
             return;
         }
+        foreach (string id in lost) EquipmentInstanceRepository.RemoveRuntime(id);
         foreach (var manager in party)
         {
             var pooled = CharacterPoolManager.Instance.Get(manager.character.ID);

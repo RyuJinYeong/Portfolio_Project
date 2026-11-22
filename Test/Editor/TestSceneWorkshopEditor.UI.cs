@@ -178,7 +178,7 @@ public static partial class TestSceneWorkshopEditor
                 if(tooltip.skillIcon!=null && tooltip.skillIcon.transform.IsChildOf(source.transform))
                 {var icon=clone.transform.Find(AnimationUtility.CalculateTransformPath(tooltip.skillIcon.transform,source.transform))?.GetComponent<RawImage>();if(icon!=null)icon.texture=cachedSkills?.FirstOrDefault()?.icon;}
             }
-            if(clone.name=="TooltipPanel") foreach(Transform child in clone.transform)child.gameObject.SetActive(true);
+            if(clone.name=="TooltipPanel") foreach(Transform child in clone.transform)child.gameObject.SetActive(child.name!="SkillRangeTooltip");
             if(clone.name=="tooltip")
             {var text=clone.GetComponent<TMP_Text>();if(text!=null){text.text="<b>근력</b>\n무기 기반 물리 피해에 영향을 줍니다.";text.rectTransform.sizeDelta=new Vector2(180,90);}}
             if(clone.name=="CounterChanceCursorText")Set(clone.GetComponent<TMP_Text>(),"대응 성공률 78%");
@@ -329,7 +329,7 @@ public static partial class TestSceneWorkshopEditor
             switch(c.GetType().Name)
             {
                 case "CompanyManagementPanel":Field(c,"goldText","보유 골드 1,250");Field(c,"rosterText","보유 단원 4 / 5");Field(c,"selectedTitle","용병단 숙소 · Lv.1");Field(c,"currentText","현재 정원 5명");Field(c,"nextText","다음 정원 7명");Field(c,"costText","업그레이드 비용 500 G");break;
-                case "ExpeditionReportPanel":Field(c,"titleText","원정 보고서 · 숲의 위협 제거");Field(c,"goldText","획득 골드 470\n지출 120 · 순이익 350");Field(c,"itemsText","목재 ×3\n가죽 ×2\n탐욕 던전 열쇠 ×1");Field(c,"pendingText","단원 전원 귀환");Field(c,"pageText","1 / 1");break;
+                case "ExpeditionReportPanel":Field(c,"titleText","원정 보고서 · 숲의 위협 제거");Field(c,"goldText","획득 골드 470\n지출 120 · 순이익 350");Field(c,"itemsText","목재 ×3\n가죽 ×2\n탐욕 던전 열쇠 ×1");Field(c,"pendingText","단원 전원 귀환");Field(c,"pageText","1 / 1");var report=(ExpeditionReportPanel)c;report.pageText.gameObject.SetActive(false);report.previousPageButton.gameObject.SetActive(false);report.nextPageButton.gameObject.SetActive(false);break;
                 case "DispatchPanel":Field(c,"headerText","자동 파견 · 1 / 2 진행 중");Field(c,"detailText","벌목 · T1 · 보통\n전문성 135 / 100\n선택 인원 2 / 3\n보급비 60 G · 출전비 40 G");Field(c,"reportText","약초 채집 완료\n기본 보상 약초 ×3 · 추가 보상 ×1");Field(c,"tierText","T1");Field(c,"difficultyText","보통");break;
                 case "PartyFormationPanel":Field(c,"questTitleText","숲의 위협 제거");Field(c,"questInfoText","T1 · 보통 · 우두머리 토벌");Field(c,"totalSortiePayText","출전비 100 G");Field(c,"partyInfoText","전열 2 · 후열 2");Field(c,"multiplayerStatusText","협동 원정 · 2 / 4명 준비 완료");Field(c,"lobbyChatLogText","[로웬] 전열을 맡겠습니다.\n[미라] 준비 완료!");Field(c,"roomCodeText","테스트 방 · 123456");break;
                 case "ForgePanel":Field(c,"detailText","철제 장검\n필요 재료: 광석 ×2 · 목재 ×1 · 가죽 ×1\n제작자: 로웬 · 대장장이");Field(c,"feedbackText","습득한 제작법 · 재료 충족");break;

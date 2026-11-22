@@ -53,7 +53,9 @@ public static class SharedInventoryUtility
     {
         return inventoryType == SharedInventoryType.CompanyStorage
             ? playerData?.CompanyStorageCapacity ?? InitialCompanyStorageCapacity
-            : ExpeditionStorageCapacity;
+            : MultiplayerSession.Instance?.InExpedition == true && MultiplayerSession.Instance.Expedition != null
+                ? MultiplayerSession.Instance.GetExpeditionBagCapacity(MultiplayerSession.Instance.ApplyingInventoryOwner ?? MultiplayerSession.Instance.LocalProfileId)
+                : playerData?.ExpeditionBagCapacity ?? ExpeditionStorageCapacity;
     }
 
     public static bool AddItem(
@@ -98,11 +100,17 @@ public static class SharedInventoryUtility
         }
 
         List<MonsterEssenceTraitData> traits = new List<MonsterEssenceTraitData>();
+        var essenceDefinition = GameDataRegistry.Instance.GetItem(MonsterEssenceItemUid) as ConsumableDefinitionSO;
+        if (essenceDefinition == null) return null;
 
         foreach (TraitRuntimeData runtime in monster.GetAllTraitRuntimes())
         {
             if (runtime == null || runtime.traitId <= 0)
                 continue;
+
+            var definition = GameDataRegistry.Instance.GetTrait(runtime.traitId);
+            if (definition == null || essenceDefinition.GetMonsterEssenceTraitWeight(
+                TraitGradeUtility.GetGrade(Mathf.Max(1, runtime.point), definition)) <= 0) continue;
 
             MonsterEssenceTraitData existing = traits.Find(
                 trait => trait.traitId == runtime.traitId);
@@ -120,6 +128,8 @@ public static class SharedInventoryUtility
                 existing.point = Mathf.Max(existing.point, runtime.point);
             }
         }
+
+        if (traits.Count == 0) return null;
 
         return new InventorySlotData
         {
@@ -340,6 +350,7 @@ public static class SharedInventoryUtility
 
         foreach (InventorySlotData slot in slots)
         {
+            if (slot != null && (slot.potion != null || GameDataRegistry.Instance?.GetItem(slot.itemUid) is ConsumableDefinitionSO { consumableType: ConsumableType.Potion })) continue;
             if (slot == null || !AddInventorySlot(playerData.accountStorage, slot))
                 continue;
 
@@ -868,6 +879,15 @@ public static class SharedInventoryUtility
 
         EquipmentDefinitionSO equipment = GameDataRegistry.Instance.GetEquipment(sourceSlot.itemUid);
 
+        if (sourceSlot.IsGeneratedEquipment())
+        {
+            string instance = sourceSlot.equipmentInstanceId;
+            bool AlreadyWorn(CharacterManager unit) => unit?.character != null &&
+                GetAllEquippedSlots(unit.character.EquipmentSlots).Exists(slot => slot.equipmentInstanceId == instance);
+            if (sourceSlot.count != 1 || AlreadyWorn(manager) ||
+                GameManager.Instance?.GetAllCharacters().Exists(AlreadyWorn) == true) return false;
+        }
+
         if (equipment == null || !CanEquip(manager.character, equipment))
             return false;
 
@@ -978,6 +998,19 @@ public static class SharedInventoryUtility
         InventoryChanged?.Invoke();
         EquipmentChanged?.Invoke(manager);
         CharacterChanged?.Invoke(manager);
+        return true;
+    }
+
+    internal static bool DrinkBattlePotion(CharacterManager actor, List<InventorySlotData> bag, InventorySlotData slot)
+    {
+        if (bag == null || slot == null || slot.count <= 0 || !bag.Contains(slot) || actor.character.CurrentStamina < 1) return false;
+        var potion = PotionEffects.Resolve(slot, GameDataRegistry.Instance.GetItem(slot.itemUid) as ConsumableDefinitionSO);
+        if (!PotionEffects.CanUse(actor.character, potion) || !RemoveItemInternal(bag, slot, 1)) return false;
+        actor.character.CurrentStamina--;
+        PotionEffects.Apply(actor.character, potion);
+        actor.UpdateCharacterUI();
+        InventoryChanged?.Invoke();
+        CharacterChanged?.Invoke(actor);
         return true;
     }
 
@@ -1123,6 +1156,34 @@ public static class SharedInventoryUtility
         return true;
     }
 
+    public static bool CanUseMonsterEssence(CharacterData character, InventorySlotData slot, out string reason)
+    {
+        reason = "사용할 수 없는 정수";
+        if (character == null || slot == null || !slot.IsMonsterEssence() || GameDataRegistry.Instance == null) return false;
+        var active = QuestManager.Instance?.active;
+        reason = "획득한 원정에서만 사용 가능";
+        if (active?.def == null || active.def.id != slot.essenceQuestId) return false;
+        var consumable = GameDataRegistry.Instance.GetItem(slot.itemUid) as ConsumableDefinitionSO;
+        reason = "흡수 가능한 특성 없음";
+        if (consumable == null || slot.essenceTraits == null) return false;
+        bool hasValidTrait = false;
+        foreach (var entry in slot.essenceTraits)
+        {
+            var trait = entry != null ? GameDataRegistry.Instance.GetTrait(entry.traitId) : null;
+            if (trait == null || consumable.GetMonsterEssenceTraitWeight(
+                TraitGradeUtility.GetGrade(Mathf.Max(1, entry.point), trait)) <= 0) continue;
+            hasValidTrait = true;
+            var owned = character.Traits?.Find(t => t != null && t.traitId == trait.id);
+            if (owned == null || (trait.canGradeUp && owned.point < TraitGradeUtility.MaxPoint))
+            {
+                reason = null;
+                return true;
+            }
+        }
+        if (hasValidTrait) reason = "모든 특성 보유 · 추가 성장 불가";
+        return false;
+    }
+
     private static bool UseMonsterEssence(
         CharacterManager manager,
         List<InventorySlotData> storage,
@@ -1133,7 +1194,8 @@ public static class SharedInventoryUtility
             ? QuestManager.Instance.active
             : null;
 
-        if (!sourceSlot.IsMonsterEssence() ||
+        if (!CanUseMonsterEssence(manager.character, sourceSlot, out _) ||
+            !sourceSlot.IsMonsterEssence() ||
             active?.def == null ||
             active.def.id != sourceSlot.essenceQuestId ||
             sourceSlot.essenceTraits == null)
@@ -1203,7 +1265,7 @@ public static class SharedInventoryUtility
         TraitManager.AddTrait(
             manager,
             selected.traitId,
-            TraitGradeUtility.GetGrade(Mathf.Max(1, selected.point)));
+            TraitGradeUtility.GetGrade(Mathf.Max(1, selected.point), GameDataRegistry.Instance.GetTrait(selected.traitId)));
 
         bool applied = GetTraitPoint(character, selected.traitId) > before;
 
@@ -1214,7 +1276,7 @@ public static class SharedInventoryUtility
             TraitRuntimeData acquiredRuntime = character.Traits?.Find(
                 runtime => runtime != null && runtime.traitId == selected.traitId);
 
-            if (acquiredTrait != null && acquiredRuntime != null)
+            if (acquiredTrait != null && acquiredRuntime != null && MultiplayerSession.Instance?.ApplyingMerchantItem != true)
             {
                 UIManager.Instance?.ShowTraitAcquisition(
                     acquiredTrait,
@@ -1235,14 +1297,7 @@ public static class SharedInventoryUtility
         if (PlayerManager.Instance == null)
             return;
 
-        PlayerManager.Instance.SavePlayerDataToPlayFab();
-
-        if (manager != null &&
-            manager.character != null &&
-            !string.IsNullOrEmpty(manager.character.ID))
-        {
-            PlayerManager.Instance.SaveCharacter(manager.character);
-        }
+        PlayerManager.Instance.TrySaveInventoryChange(manager?.character);
     }
 
     public static InventorySlotData GetEquippedSlot(
@@ -1396,6 +1451,43 @@ public static class SharedInventoryUtility
 
         if (customization != null)
             customization.UpdateEquipmentAppearance(character);
+
+        CharacterPoolManager.Instance?.RefreshPortrait(manager, () =>
+        {
+            if (GameManager.Instance != null)
+                foreach (var unit in GameManager.Instance.GetAllCharacters())
+                    if (unit != null && unit.character?.ID == character.ID)
+                    { unit.character.Portrait = character.Portrait; unit.UpdateCharacterUI(); }
+            var pooledCharacter = CharacterPoolManager.Instance?.Get(character.ID);
+            if (pooledCharacter != null) pooledCharacter.character.Portrait = character.Portrait;
+            if (TurnManager.Instance?.IsBattleInProgress == true) TurnManager.Instance.RefreshTurnOrderUI();
+            if (UIManager.Instance?.characterManagementPanel?.isActiveAndEnabled == true)
+                UIManager.Instance.characterManagementPanel.RefreshAll();
+        });
+
+        if (QuestManager.Instance?.active == null) return;
+        var mirrors = new HashSet<CharacterManager>();
+        if (GameManager.Instance != null)
+            foreach (var unit in GameManager.Instance.GetAllCharacters())
+                if (unit != null && unit.character?.ID == character.ID) mirrors.Add(unit);
+        var pooled = CharacterPoolManager.Instance?.Get(character.ID);
+        if (pooled != null) mirrors.Add(pooled);
+        mirrors.Remove(manager);
+        foreach (var mirror in mirrors)
+        {
+            if (!ReferenceEquals(mirror.character, character))
+            {
+                mirror.character.EquipmentSlots = character.EquipmentSlots;
+                EquipmentManager.RebuildEquipmentStats(mirror.character);
+                EquipmentManager.UpdateAvailableAttributes(mirror.character);
+                EquipmentManager.UpdateSkillAvailability(mirror.character);
+                mirror.character.RemoveAllTraits(mirror);
+                mirror.character.ApplyAllTraits(mirror);
+                mirror.character.UpdateFinalStats();
+            }
+            mirror.GetComponent<CharacterCustomization>()?.UpdateEquipmentAppearance(mirror.character);
+            EquipmentChanged?.Invoke(mirror);
+        }
     }
 
     private static bool CanEquip(CharacterData character, EquipmentDefinitionSO equipment)
@@ -1645,15 +1737,19 @@ public static class SharedInventoryUtility
         if (ReferenceEquals(storage, playerData.accountStorage))
             capacity = GetStorageCapacity(playerData, SharedInventoryType.CompanyStorage);
         else if (ReferenceEquals(storage, playerData.expeditionStorage))
-            capacity = ExpeditionStorageCapacity - 1;
+            capacity = GetStorageCapacity(playerData, SharedInventoryType.ExpeditionStorage) - 1;
         else
             return true;
 
         int occupiedSlots = 0;
+        var multiplayer = MultiplayerSession.Instance;
+        string owner = ReferenceEquals(storage, playerData.expeditionStorage) && multiplayer?.InExpedition == true
+            ? multiplayer.ApplyingInventoryOwner ?? multiplayer.LocalProfileId : null;
 
         foreach (InventorySlotData slot in storage)
         {
-            if (slot != null && slot.itemUid > 0 && slot.count > 0)
+            if (slot != null && slot.itemUid > 0 && slot.count > 0 &&
+                (owner == null || string.IsNullOrEmpty(slot.ownerId) || slot.ownerId == owner))
                 occupiedSlots++;
         }
 

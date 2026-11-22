@@ -23,6 +23,8 @@ public partial class MultiplayerSession
         public List<FormationSlot> party = new();
         public List<FormationMember> players = new();
         public List<SharedMonster> monsters = new();
+        public int bagCapacity = SharedInventoryUtility.ExpeditionStorageCapacity;
+        public Dictionary<string, int> bagCapacities = new();
         public List<InventorySlotData> inventory = new();
         public List<GeneratedEquipmentData> equipment = new();
         public SharedDecision decision;
@@ -30,6 +32,9 @@ public partial class MultiplayerSession
         public Dictionary<string, int> battleGold = new();
         public Dictionary<string, int> merchantGold = new();
         public Dictionary<string, string> merchantEquipmentOwners = new();
+        public int acquiredTraitRevision, acquiredTraitId;
+        public TraitGrade acquiredTraitGrade;
+        public string acquiredTraitOwner;
         public List<InventorySlotData> pendingLoot = new();
         public List<SharedLoot> claimedLoot = new();
         public bool questCompleted;
@@ -118,6 +123,7 @@ public partial class MultiplayerSession
         serverExpedition = resumeCheckpoint != null ? JsonConvert.DeserializeObject<ExpeditionState>(JsonConvert.SerializeObject(resumeCheckpoint)) : new ExpeditionState
         {
             id = Guid.NewGuid().ToString("N"), phase = ExpeditionPhase.Preparing,
+            bagCapacities = new Dictionary<string, int>(serverFormation.bagCapacities),
             travelGold = new Dictionary<string, int>(serverFormation.travelGold),
             supplyCapacities = serverFormation.supplyCapacities.Where(e => serverFormation.members.Any(m => m.host && m.ownerId == e.Key))
                 .ToDictionary(e => e.Key, e => e.Value),
@@ -160,6 +166,8 @@ public partial class MultiplayerSession
             (Expedition?.supplies?.GetValueOrDefault(supplyOwner) != state.supplies.GetValueOrDefault(supplyOwner) ||
              Expedition?.supplyCapacities?.GetValueOrDefault(supplyOwner) != state.supplyCapacities.GetValueOrDefault(supplyOwner));
         Expedition = state;
+        if (state.acquiredTraitRevision == state.revision && state.acquiredTraitId > 0 && state.acquiredTraitOwner == LocalProfileId)
+            UIManager.Instance?.ShowTraitAcquisition(GameDataRegistry.Instance.GetTrait(state.acquiredTraitId), state.acquiredTraitGrade);
         if (state.friendly != null)
         {
             friendlyReconnectDeadline = 0;
@@ -277,7 +285,7 @@ public partial class MultiplayerSession
         }
 
         int node = state.runtime?.currentRouteNodeId ?? -1;
-        if (InExpedition && state.phase == ExpeditionPhase.Map) ApplyExpeditionCharacters();
+        if (InExpedition && (state.phase == ExpeditionPhase.Map || state.phase == ExpeditionPhase.Encounter)) ApplyExpeditionCharacters();
         bool newPhase = handledExpeditionId != state.id || handledPhase != (int)state.phase || handledNode != node;
         handledExpeditionId = state.id;
         handledPhase = (int)state.phase;
@@ -290,7 +298,6 @@ public partial class MultiplayerSession
                     StartCoroutine(LoadExpeditionPortraits(state.id));
                     break;
                 case ExpeditionPhase.Map:
-                    ApplyExpeditionCharacters();
                     UIManager.Instance.OpenQuestNodeMap();
                     break;
                 case ExpeditionPhase.LoadingNode:
@@ -299,7 +306,6 @@ public partial class MultiplayerSession
                     GameManager.Instance.EnterQuestRouteNode(QuestManager.Instance.GetCurrentRouteNode());
                     break;
                 case ExpeditionPhase.Encounter:
-                    ApplyExpeditionCharacters();
                     var encounter = QuestManager.Instance.GetOrAssignCurrentEncounter();
                     if (encounter != null) StageManager.Instance.ActivateEncounterPresentation(encounter);
                     break;
@@ -374,12 +380,20 @@ public partial class MultiplayerSession
             if (pool != null) managers.Add(pool);
             foreach (var manager in managers.Distinct())
             {
+                string oldAppearance = CharacterEquipmentWindowUI.GetPortraitEquipmentSignature(manager.character);
                 Texture2D portrait = manager.character.Portrait;
                 manager.character = SaveMapper.FromDto(slot.character);
                 manager.character.Portrait = portrait;
+                if (oldAppearance != CharacterEquipmentWindowUI.GetPortraitEquipmentSignature(manager.character))
+                {
+                    manager.GetComponent<CharacterCustomization>()?.UpdateEquipmentAppearance(manager.character);
+                    CharacterPoolManager.Instance.RefreshPortrait(manager, () => manager.UpdateCharacterUI());
+                }
                 manager.UpdateCharacterUI();
             }
         }
+        var equipmentWindow = InventoryUIController.Instance?.equipmentWindow;
+        if (equipmentWindow != null && equipmentWindow.isActiveAndEnabled) equipmentWindow.Refresh();
     }
 
     private void CaptureExpeditionCharacters()
@@ -387,7 +401,15 @@ public partial class MultiplayerSession
         foreach (var slot in serverExpedition.party)
         {
             var manager = GameManager.Instance.GetAllCharacters().Find(cm => cm != null && cm.character.ID == slot.character.id);
-            if (manager != null) slot.character = SaveMapper.ToDto(manager.character);
+            if (manager != null)
+            {
+                slot.character = SaveMapper.ToDto(manager.character);
+                if (manager.character.IsAlive)
+                {
+                    slot.isFront = manager.isFront;
+                    slot.formationLane = manager.formationLane;
+                }
+            }
         }
         var player = PlayerManager.Instance.GetCurrentPlayerData();
         serverExpedition.inventory = player.expeditionStorage;
@@ -408,7 +430,8 @@ public partial class MultiplayerSession
         {
             expeditionId = Expedition.id, revision = Expedition.decision?.id ?? (int)Expedition.phase,
             nodeId = Expedition.runtime?.currentRouteNodeId ?? -1,
-            action = action, value = value, characterId = characterId
+            action = action, value = action == "ready" && Expedition.phase == ExpeditionPhase.Preparing
+                ? PlayerManager.Instance.GetCurrentPlayerData().ExpeditionBagCapacity.ToString() : value, characterId = characterId
         });
     }
 
@@ -482,6 +505,18 @@ public partial class MultiplayerSession
                 command.nodeId != (serverExpedition.runtime?.currentRouteNodeId ?? -1) ||
                 (serverExpedition.phase != ExpeditionPhase.Preparing && serverExpedition.phase != ExpeditionPhase.LoadingParty &&
                  serverExpedition.phase != ExpeditionPhase.LoadingNode)) return;
+            if (serverExpedition.phase == ExpeditionPhase.Preparing && serverExpedition.friendly == null)
+            {
+                if (!int.TryParse(command.value, out int capacity) ||
+                    !CompanyFacilitySettings.Current.facilities[(int)CompanyFacilityType.ExpeditionBag].levels.Any(l => l.capacity == capacity)) return;
+                serverExpedition.bagCapacities ??= new();
+                serverExpedition.bagCapacities[member.profileId] = capacity;
+                if (resumeCheckpoint != null)
+                {
+                    resumeCheckpoint.bagCapacities ??= new();
+                    resumeCheckpoint.bagCapacities[member.profileId] = capacity;
+                }
+            }
             expeditionAcks.Add(member.profileId);
             if (!serverExpedition.players.All(player => expeditionAcks.Contains(player.ownerId))) return;
             expeditionAcks.Clear();
@@ -632,6 +667,12 @@ public partial class MultiplayerSession
         if (beforeExpedition != null)
         {
             var restored = SaveMapper.FromDto(beforeExpedition);
+            var current = PlayerManager.Instance.GetCurrentPlayerData();
+            if (current != null)
+            {
+                restored.companyInventorySort = current.companyInventorySort;
+                restored.expeditionInventorySort = current.expeditionInventorySort;
+            }
             PlayerManager.Instance.RestoreDispatchProgress(restored);
             PlayerManager.Instance.SetCurrentPlayerData(restored);
             bool reportInterrupted = !committed && Expedition?.friendly == null &&

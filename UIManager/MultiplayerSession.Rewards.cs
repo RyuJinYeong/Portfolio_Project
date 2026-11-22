@@ -74,6 +74,9 @@ public partial class MultiplayerSession
         try
         {
             var player = SaveMapper.FromDto(JsonConvert.DeserializeObject<PlayerSaveDTO>(JsonConvert.SerializeObject(beforeExpedition)));
+            player.inventoryFavorites = new List<string>(originalPlayer.inventoryFavorites ?? new List<string>());
+            player.companyInventorySort = originalPlayer.companyInventorySort;
+            player.expeditionInventorySort = originalPlayer.expeditionInventorySort;
             if (player.acceptedQuest?.id == state.runtime.def.id) player.acceptedQuest = null;
             playerManager.SetCurrentPlayerData(player);
             state.battleGold.TryGetValue(LocalProfileId, out int earned);
@@ -112,7 +115,9 @@ public partial class MultiplayerSession
                 var item = JsonConvert.DeserializeObject<InventorySlotData>(JsonConvert.SerializeObject(reward.item));
                 item.ownerId = null;
                 if (item.IsMonsterEssence()) SharedInventoryUtility.ExpireMonsterEssences(new List<InventorySlotData> { item }, item.essenceQuestId);
-                if (!SharedInventoryUtility.AddInventorySlot(player.accountStorage, item)) return false;
+                bool potion = item.potion != null || GameDataRegistry.Instance.GetItem(item.itemUid) is ConsumableDefinitionSO { consumableType: ConsumableType.Potion };
+                if ((!potion || !SharedInventoryUtility.AddInventorySlot(player.expeditionStorage, item)) &&
+                    !SharedInventoryUtility.AddInventorySlot(player.accountStorage, item)) return false;
                 if (!string.IsNullOrEmpty(item.equipmentInstanceId))
                     EquipmentInstanceRepository.PromoteRuntimeToPlayer(item.equipmentInstanceId);
             }
@@ -160,7 +165,10 @@ public partial class MultiplayerSession
                 dto.isAlive = true;
             }
             playerManager.RestoreDispatchProgress(player);
-            return playerManager.CommitSharedResult(state.id, SaveMapper.ToDto(player), characters);
+            bool committed = playerManager.CommitSharedResult(state.id, SaveMapper.ToDto(player), characters);
+            if (committed && state.runtime.greed != null)
+                foreach (var id in state.runtime.greed.lostEquipment) EquipmentInstanceRepository.RemoveRuntime(id);
+            return committed;
         }
         finally
         {

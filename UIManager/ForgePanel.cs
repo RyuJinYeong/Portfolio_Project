@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using System.Linq;
 using TMPro;
 using UnityEngine;
@@ -211,7 +211,9 @@ public class ForgePanel : MonoBehaviour
         bool allowed = PlayerManager.Instance.CanManageCompany;
         crafters = (player.characterIds ?? new List<string>()).Distinct()
             .Select(id => CharacterPoolManager.Instance?.Get(id)?.character)
-            .Where(c => c?.FinalStats != null && DispatchSettings.IsAvailable(PlayerManager.Instance.GetCurrentPlayerData(), c)).ToList();
+            .Where(c => c?.FinalStats != null && DispatchSettings.IsAvailable(player, c))
+            .OrderByDescending(c => ForgeCrafting.GetQualityBias(c, recipe?.tier ?? 1))
+            .ThenBy(c => c.Name).ThenBy(c => c.ID).ToList();
         if (crafter != null && !crafters.Contains(crafter)) crafter = null;
         int crafterPages = Mathf.Max(1, Mathf.CeilToInt(crafters.Count / (float)crafterButtons.Length));
         crafterPage = Mathf.Clamp(crafterPage, 0, crafterPages - 1);
@@ -226,7 +228,7 @@ public class ForgePanel : MonoBehaviour
             var entry = index < crafters.Count ? crafters[index] : null;
             crafterButtons[i].gameObject.SetActive(entry != null);
             if (entry == null) continue;
-            crafterTexts[i].text = $"{entry.Name} · Lv.{entry.Level}\n" +
+            crafterTexts[i].text = $"{entry.Name} · 제작 적합도 {ForgeCrafting.GetQualityBias(entry, recipe?.tier ?? 1) * 100f:0.0}\n" +
                 $"{(entry.HasTraitFlag(TraitSpecialFlag.Blacksmith) ? "대장장이" : "대장장이 특성 없음")}{(entry == crafter ? " · 선택됨" : "")}";
             crafterButtons[i].interactable = allowed;
         }
@@ -285,10 +287,10 @@ public class ForgePanel : MonoBehaviour
             materialButtons[i].gameObject.SetActive(slot != null);
             if (slot == null) continue;
             int used = selected.Sum(batch => batch.Count(s => ReferenceEquals(s, slot)));
-            materialTexts[i].text = $"{((MaterialDefinitionSO)GameDataRegistry.Instance.GetItem(slot.itemUid)).GetDisplayName(slot)} · 배정 {used}/{slot.count}\n" + TooltipManager.MaterialDescription(slot);
+            materialTexts[i].text = $"{((MaterialDefinitionSO)GameDataRegistry.Instance.GetItem(slot.itemUid)).GetDisplayName(slot)} · 배정 {used}/{slot.count}\n" + TooltipManager.MaterialDescription(slot, false);
             if (materialTooltips != null && i < materialTooltips.Length)
             {
-                materialTooltips[i].tooltipDescription = materialTexts[i].text;
+                materialTooltips[i].tooltipDescription = TooltipManager.MaterialDescription(slot, false);
                 materialTexts[i].text = ((MaterialDefinitionSO)GameDataRegistry.Instance.GetItem(slot.itemUid)).GetDisplayName(slot);
                 materialAmounts[i].text = $"{used}/{slot.count}";
             }

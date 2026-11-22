@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using FishNet;
 using FishNet.Managing;
 using TMPro;
@@ -226,7 +226,7 @@ public class PartyFormationPanel : MonoBehaviour
                 SetStatus($"이 열쇠은 T{selectedQuest.tier} 이하 캐릭터만 입장할 수 있습니다. (Lv. {ProgressionRules.GetQuestTierMaximumLevel(selectedQuest.tier)} 이하)");
                 return;
             }
-            int maximum = Mathf.Min(IsFriendly ? session.Formation.friendly.teamSize : MaximumPartySize, partySlots.Length);
+            int maximum = Mathf.Min(IsFriendly ? session.Formation.friendly.teamSize : Mathf.Clamp(selectedQuest?.recommendedPartySize ?? MaximumPartySize, 1, MaximumPartySize), partySlots.Length);
 
             if (selectedMembers.Count >= maximum)
             {
@@ -362,10 +362,10 @@ public class PartyFormationPanel : MonoBehaviour
                 $"스테이지  {(stage != null ? stage.stageName : selectedQuest.stageKey)}\n" +
                 $"권장 레벨  Lv. {selectedQuest.recommendedLevel}    " +
                 $"권장 인원  {selectedQuest.recommendedPartySize}명    " +
-                $"최대 인원  {MaximumPartySize}명\n" +
+                $"최대 인원  {Mathf.Clamp(selectedQuest.recommendedPartySize, 1, MaximumPartySize)}명\n" +
                 $"주요 보상  {QuestPanelItem.GetRewardText(selectedQuest)}";
             if (selectedQuest.isGreedDungeon)
-                questInfoText.text = $"입장 열쇠  T{selectedQuest.tier} · 최대 {MaximumPartySize}명\n" +
+                questInfoText.text = $"입장 열쇠  T{selectedQuest.tier} · 최대 {Mathf.Clamp(selectedQuest.recommendedPartySize, 1, MaximumPartySize)}명\n" +
                     $"입장 제한  T{selectedQuest.tier} 이하 캐릭터 (Lv. {ProgressionRules.GetQuestTierMaximumLevel(selectedQuest.tier)} 이하)\n" +
                     "주요 보상  장비 · 층별 보상 강화 선택\n경험치·특성 획득 없음 · 실패 시 전리품 일부 소실";
         }
@@ -374,7 +374,7 @@ public class PartyFormationPanel : MonoBehaviour
     private void RefreshParty()
     {
         int maximum = selectedQuest != null
-            ? Mathf.Min(IsFriendly ? session.Formation.friendly.teamSize : MaximumPartySize, partySlots.Length)
+            ? Mathf.Min(IsFriendly ? session.Formation.friendly.teamSize : Mathf.Clamp(selectedQuest?.recommendedPartySize ?? MaximumPartySize, 1, MaximumPartySize), partySlots.Length)
             : 0;
 
         for (int i = 0; i < partySlots.Length; i++)
@@ -753,10 +753,11 @@ public class PartyFormationPanel : MonoBehaviour
             SetStatus("보관 원정을 재개하거나 정리한 뒤 새 원정을 출발할 수 있습니다.");
             return;
         }
+        int bagCapacity = SharedInventoryUtility.GetStorageCapacity(PlayerManager.Instance.GetCurrentPlayerData(), SharedInventoryType.ExpeditionStorage);
         if (session?.Formation.savedExpeditionId == null &&
-            (PlayerManager.Instance.GetCurrentPlayerData()?.expeditionStorage?.FindAll(s => s != null && s.itemUid > 0 && s.count > 0).Count ?? 0) >= SharedInventoryUtility.ExpeditionStorageCapacity)
+            (PlayerManager.Instance.GetCurrentPlayerData()?.expeditionStorage?.FindAll(s => s != null && s.itemUid > 0 && s.count > 0).Count ?? 0) >= bagCapacity)
         {
-            SetStatus("보급품 주머니 자리가 필요합니다. 원정 물품을 19칸 이하로 정리하세요.");
+            SetStatus($"보급품 주머니 자리가 필요합니다. 원정 물품을 {bagCapacity - 1}칸 이하로 정리하세요.");
             return;
         }
         if (IsRemoteClient())

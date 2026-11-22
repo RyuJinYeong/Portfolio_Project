@@ -8,6 +8,8 @@ public class QuestNodeMapPanel : MonoBehaviour
     public TMP_Text questTitleText;
     public TMP_Text progressText;
     public TMP_Text statusText;
+    [SerializeField] private TMP_Text conditionText;
+    [SerializeField] private Image conditionIcon;
     public RectTransform lineContainer;
     public RectTransform nodeContainer;
     public QuestRouteNodeItemUI nodeItemPrefab;
@@ -74,12 +76,19 @@ public class QuestNodeMapPanel : MonoBehaviour
             questTitleText.text = active.greed != null ? $"{active.def.title} · {active.greed.floor}/{GreedDungeon.FloorCount}층 · 실패 소실률 {GreedDungeon.LossChance(active.greed.floor)}%" : active.def.title;
 
         if (statusText != null)
-        {
             statusText.text = "연결된 다음 목적지 중 하나를 선택하세요.";
+        if (conditionText != null)
+        {
             var condition = active.greed == null ? GameDataRegistry.Instance?.GetStatusEffect(active.def.stageConditionId) : null;
+            conditionText.gameObject.SetActive(condition != null);
             if (condition != null)
-                statusText.text = active.stageConditionRemoved ? $"{condition.statusName} · 해제됨" :
+                conditionText.text = active.stageConditionRemoved ? $"{condition.statusName} · 해제됨" :
                     $"{condition.statusName} · {StatusEffectProcessor.ExpeditionEffectText(condition, Mathf.Max(1, active.def.stageConditionStacks))}";
+            if (conditionIcon != null)
+            {
+                conditionIcon.sprite = condition?.icon;
+                conditionIcon.enabled = conditionIcon.sprite != null;
+            }
         }
 
         Build(active);
@@ -288,14 +297,14 @@ public class QuestNodeMapPanel : MonoBehaviour
 
             nodesById[node.id] = node;
 
-            if (node.cleared || node.id == active.currentRouteNodeId)
+            if (node.encounterRevealed || node.cleared || node.id == active.currentRouteNodeId)
                 detected.Add(node.id);
         }
 
         if (!nodesById.TryGetValue(active.currentRouteNodeId, out QuestRouteNode current))
             return detected;
 
-        int detectionRange = GetPartyDetectionRange(active);
+        int detectionRange = QuestManager.GetPartyDetectionRange(active);
         Queue<QuestRouteNode> queue = new Queue<QuestRouteNode>();
         Dictionary<int, int> distances = new Dictionary<int, int>
         {
@@ -327,50 +336,6 @@ public class QuestNodeMapPanel : MonoBehaviour
         }
 
         return detected;
-    }
-
-    private static int GetPartyDetectionRange(ActiveQuestRuntime active)
-    {
-        int highestMapDetectionRange = 0;
-
-        if (active?.partyCharacterIds != null)
-        {
-            foreach (string characterId in active.partyCharacterIds)
-            {
-                CharacterManager manager = CharacterPoolManager.Instance != null
-                    ? CharacterPoolManager.Instance.Get(characterId)
-                    : null;
-
-                if (manager == null && GameManager.Instance != null)
-                {
-                    foreach (CharacterManager candidate in GameManager.Instance.GetAllCharacters())
-                    {
-                        if (candidate?.character != null && candidate.character.ID == characterId)
-                        {
-                            manager = candidate;
-                            break;
-                        }
-                    }
-                }
-
-                CharacterSpecialStats specialStats = manager?.character?.FinalSpecialStats;
-
-                if (specialStats != null)
-                {
-                    highestMapDetectionRange = Mathf.Max(
-                        highestMapDetectionRange,
-                        specialStats.MapDetectionRange);
-                }
-            }
-        }
-
-        int tier = Mathf.Max(1, active?.def?.tier ?? 1);
-        int range = Mathf.Max(1, highestMapDetectionRange / tier);
-        var condition = active?.greed == null && active?.stageConditionRemoved == false
-            ? GameDataRegistry.Instance?.GetStatusEffect(active.def?.stageConditionId ?? 0) : null;
-        if (condition != null)
-            range = range * (100 - Mathf.Clamp(condition.mapDetectionReductionPercent * Mathf.Max(1, active.def.stageConditionStacks), 0, 100)) / 100;
-        return Mathf.Max(1, range);
     }
 
     private void SelectNode(QuestRouteNode node)

@@ -4,10 +4,11 @@ using UnityEngine;
 
 public class DamageHandler
 {
-    public int TakeDamage(CharacterData character, int damage, SkillType damageType, SkillAttribute damageAttribute)
+    public int TakeDamage(CharacterData character, int damage, SkillType damageType, SkillAttribute damageAttribute, float terrainMultiplier = 1f)
     {
         //저항력, 방어력 계산
         int reducedDamage = CalculateDamage(damage, character.FinalStats, damageType, damageAttribute);
+        reducedDamage = Mathf.RoundToInt(reducedDamage * Mathf.Clamp01(terrainMultiplier));
 
         //방어도 적용 - 마법 방어도가 우선 적용
         int remainingDamage = ApplyArmor(character, reducedDamage);

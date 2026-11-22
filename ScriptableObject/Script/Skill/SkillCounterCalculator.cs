@@ -1,4 +1,4 @@
-using UnityEngine;
+﻿using UnityEngine;
 
 public static class SkillCounterCalculator
 {
@@ -116,7 +116,7 @@ public static class SkillCounterCalculator
         if (attackSkill == null || counterSkill == null)
             return false;
 
-        if (!counterSkill.isCounterSkill)
+        if (!counterSkill.isCounterSkill || !attackSkill.AllowsCounter(counterSkill, isProtectingOther))
             return false;
 
         switch (counterSkill.counterActionType)

@@ -25,6 +25,8 @@ public class MonsterRoleSO : ScriptableObject
 
     public CharacterStats roleStatBonus = new CharacterStats();
     public CharacterSpecialStats roleSpecialStatBonus = new CharacterSpecialStats();
+    [Min(1f)] public float healthMultiplier = 1f;
+    [Min(1f)] public float attackMultiplier = 1f;
 
     [Header("Level Growth Weight Override")]
     [Tooltip("비워두면 Base Monster의 가중치를 사용합니다.")]

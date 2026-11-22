@@ -111,7 +111,7 @@ public class InventoryUIController : MonoBehaviour
 
     public void ToggleAccessibleStorageFromEquipment()
     {
-        if (equipmentWindow == null || SelectedCharacter == null)
+        if (equipmentWindow == null || SelectedCharacterData == null && SelectedCharacter == null)
             return;
 
         SharedInventoryWindowUI storage = GetAccessibleStorageWindow();
@@ -133,9 +133,13 @@ public class InventoryUIController : MonoBehaviour
         if (otherStorage != null)
             otherStorage.Close();
 
-        storage.SetCharacter(SelectedCharacter);
+        var target = SelectedCharacter;
+        if (SelectedCharacterData != null && QuestManager.Instance?.active != null)
+            target = GameManager.Instance?.GetAllCharacters().Find(c => c?.character?.ID == SelectedCharacterData.ID)
+                ?? CharacterPoolManager.Instance?.Get(SelectedCharacterData.ID) ?? target;
+        storage.SetCharacter(target);
         PositionEquipmentAndStorage(storage);
-        storage.Open(SelectedCharacter);
+        storage.Open(target);
     }
 
     public void CloseAttachedStorage()

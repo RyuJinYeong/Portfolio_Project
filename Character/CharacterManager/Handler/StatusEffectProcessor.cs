@@ -4,6 +4,25 @@ using UnityEngine;
 
 public static class StatusEffectProcessor
 {
+    public const int WatchingStatusId = 1031;
+    public const int LegInjuryStatusId = 1032;
+
+    internal static bool RefreshWatching(CharacterManager target)
+    {
+        var effects = target?.character?.StatusEffects;
+        if (effects == null || !effects.Exists(s => s?.statusEffectId == WatchingStatusId)) return false;
+        bool changed = effects.RemoveAll(s =>
+        {
+            if (s?.statusEffectId != WatchingStatusId) return false;
+            var watcher = GameManager.Instance?.GetAllCharacters()?.Find(c => c?.character?.ID == s.sourceCharacterId);
+            return TurnManager.Instance?.IsBattleInProgress != true || target.character.IsAlive != true ||
+                watcher?.character?.IsAlive != true || watcher.character.IsMine == target.character.IsMine ||
+                SpawnPointManager.Instance?.IsInMeleeRange(watcher.BattleCell, target.BattleCell, 1) != true;
+        }) > 0;
+        if (changed) target.UpdateCharacterUI();
+        return effects.Exists(s => s?.statusEffectId == WatchingStatusId && s.stack > 0);
+    }
+
     public static bool AddExpeditionStatus(ActiveQuestRuntime runtime, int statusId, int stacks)
     {
         var definition = GameDataRegistry.Instance?.GetStatusEffect(statusId);
@@ -142,7 +161,8 @@ public static class StatusEffectProcessor
             target.StatusEffects = new List<StatusEffectRuntimeData>();
 
         StatusEffectRuntimeData existing = target.StatusEffects
-            .FirstOrDefault(s => s != null && s.statusEffectId == applyData.statusEffectId);
+            .FirstOrDefault(s => s != null && s.statusEffectId == applyData.statusEffectId &&
+                (def.id != WatchingStatusId || s.sourceCharacterId == sourceCharacterId));
 
         int stackAmount = applyData.stackAmount;
 
@@ -176,6 +196,8 @@ public static class StatusEffectProcessor
             });
         }
 
+        if (def.movementPerStack != 0)
+            existing.remainingRounds = def.remainingRoundsOnApply;
         existing.stack += stackAmount;
         if (def.maxStack > 0 && existing.stack > def.maxStack)
         {
@@ -191,6 +213,7 @@ public static class StatusEffectProcessor
             if (existing.stack > def.maxStack)
                 ConsumeStatusStack(target, def.id, existing.stack - def.maxStack, false);
         }
+        if (def.movementPerStack != 0) target.UpdateFinalSpecialStats();
     }
 
     public static bool CanApplyStatus(CharacterData target, int statusEffectId)
@@ -406,6 +429,8 @@ public static class StatusEffectProcessor
                 continue;
             }
 
+            if (runtime.statusEffectId == WatchingStatusId) continue;
+
             StatusEffectDefinitionSO def =
                 GameDataRegistry.Instance.GetStatusEffect(
                     runtime.statusEffectId);
@@ -418,7 +443,10 @@ public static class StatusEffectProcessor
                 if (runtime.remainingRounds <= 0)
                     runtime.remainingRounds = def.remainingRoundsOnApply;
                 if (--runtime.remainingRounds <= 0)
+                {
                     target.StatusEffects.RemoveAt(i);
+                    if (def.movementPerStack != 0) target.UpdateFinalSpecialStats();
+                }
                 continue;
             }
 
@@ -590,6 +618,8 @@ public static class StatusEffectProcessor
                 target.StatusEffects.Remove(runtime);
             if (statusEffectId == PoisonStatusId)
                 SyncPoisonStatus(target);
+            if ((GameDataRegistry.Instance?.GetStatusEffect(statusEffectId)?.movementPerStack ?? 0) != 0)
+                target.UpdateFinalSpecialStats();
         }
 
         return consumeAmount;
@@ -741,7 +771,7 @@ public static class StatusEffectProcessor
         }
     }
 
-    private static void ApplyFixedDamage(CharacterManager targetManager, int damage, string sourceName)
+    internal static void ApplyFixedDamage(CharacterManager targetManager, int damage, string sourceName)
     {
         if (targetManager == null || targetManager.character == null)
             return;

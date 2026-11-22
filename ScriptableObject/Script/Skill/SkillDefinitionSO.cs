@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using Jorjouto.AnimComposerSystem;
 using UnityEngine;
 
@@ -19,6 +19,12 @@ public class SkillDefinitionSO : ScriptableObject
     public ScriptableObject_AnimComposer oneHandComposer;
     public ScriptableObject_AnimComposer twoHandComposer;
     public ScriptableObject_AnimComposer offHandComposer;
+    [Tooltip("무기 기본 거리 대신 이 스킬의 근접 연출 거리를 사용합니다. 원거리 스킬에는 적용하지 않습니다.")]
+    public bool overrideMeleeDistance;
+    [Min(0.1f), Tooltip("표준 크기의 두 캐릭터 중심 사이 거리(m). 실제 접근 시 캐릭터 몸체 크기를 보정합니다.")]
+    public float meleeDistance = 1f;
+    [Tooltip("최종 근접 연출 거리 보정(m). 양수는 멀리, 음수는 가까이. 공격 판정 범위와 무관합니다.")]
+    public float meleeDistanceOffset;
     [Tooltip("Auto는 스킬 계열과 공격 속성으로 충돌음을 정합니다. 몬스터나 예외 스킬만 직접 지정합니다.")]
     public SkillImpactSoundCategory impactSoundCategory = SkillImpactSoundCategory.Auto;
 
@@ -47,9 +53,99 @@ public class SkillDefinitionSO : ScriptableObject
     public SkillEquipmentRequirementData equipmentRequirement = new SkillEquipmentRequirementData();
 
     [Header("Skill Flags")]
+    [InspectorName("행동 분류")] public SkillActionCategory actionCategory;
+    [InspectorName("조준 대상")] public SkillAimType aimType;
+    [InspectorName("공격 전달 방식")] public SkillDeliveryType deliveryType;
+    [InspectorName("캐릭터 지정 허용 진영")] public SkillTargetFaction aimFactions = SkillTargetFaction.Enemy;
+    [InspectorName("실제 피격 진영")] public SkillTargetFaction affectedFactions = SkillTargetFaction.Enemy;
+    [InspectorName("피격자 직접 대응 허용")] public bool allowSelfCounter = true;
+    [InspectorName("허용 대응 종류")] public SkillCounterKinds allowedCounters = SkillCounterKinds.All;
+    [InspectorName("설치 오브젝트")] public BattleObjectDefinitionSO installedObject;
+    [Min(0), InspectorName("설치 사거리")] public int placementRange;
+    [Min(1), InspectorName("시전자별 설치 유지 개수")] public int placementLimit = 1;
     public bool isCounterSkill;
     public bool isStatusEffectSkill;
     public bool isRangedSkill;
+    [InspectorName("지형 엄폐 무시 (장판·낙하 공격)")] public bool ignoresTerrainCover;
+    [Min(1), InspectorName("근접 타격 사거리(칸)")] public int meleeTileRange = 1;
+    [Min(0), InspectorName("이동 공격의 무료 접근 칸")] public int approachTiles;
+
+    internal int GetApproachStamina(int distance, CharacterManager actor = null)
+    {
+        int paidTiles = Mathf.Max(0, distance - Mathf.Max(0, approachTiles));
+        int movement = Mathf.Max(1, actor?.character?.FinalSpecialStats?.Movement ?? 2);
+        return (paidTiles + movement - 1) / movement;
+    }
+
+    public SkillTargetArea targetArea = SkillTargetArea.Single;
+    [Range(1, 8), Tooltip("광역 일제사격에 표시할 최소 투사체 수. 피해 횟수는 스킬의 타격 수를 따릅니다.")]
+    public int minimumVolleyProjectiles = 1;
+    [Min(0f), Tooltip("광역 공격의 지정 칸 이외 피해 배율. 1이면 모든 칸에 동일한 위력 적용.")]
+    public float secondaryTargetDamageMultiplier = 1f;
+    [Tooltip("대상을 바라볼 때 X는 오른쪽, Y는 대상 너머 방향.")]
+    public List<Vector2Int> areaCells = new();
+    [InspectorName("아군 보호 허용")]
+    public bool allowAllyProtection = true;
+
+    public bool CoversCell(bool anchorFront, int anchorLane, bool front, int lane)
+    {
+        if (targetArea != SkillTargetArea.CustomRelative)
+            return FormationUtility.IsSkillAreaCell(targetArea, anchorFront, anchorLane, front, lane);
+        if (lane < 0 || lane >= FormationUtility.LaneCount || anchorLane < 0 || anchorLane >= FormationUtility.LaneCount) return false;
+        var cell = new Vector2Int(lane, front ? 0 : 1);
+        if (targetArea == SkillTargetArea.CustomRelative) cell -= new Vector2Int(anchorLane, anchorFront ? 0 : 1);
+        return areaCells != null && areaCells.Contains(cell);
+    }
+
+    public bool CoversBattleCell(int anchor, int cell, bool allyTarget, int sourceCell = -1, Vector2Int facing = default)
+    {
+        if (anchor < 0 || cell < 0 || anchor >= FormationUtility.CellCount || cell >= FormationUtility.CellCount) return false;
+        int lane = cell % FormationUtility.LaneCount;
+        int dx = lane - anchor % FormationUtility.LaneCount;
+        int depth = cell / FormationUtility.LaneCount - anchor / FormationUtility.LaneCount;
+        int forwardX = 0, forwardY = allyTarget ? -1 : 1;
+        if (sourceCell >= 0 && sourceCell < FormationUtility.CellCount && sourceCell != anchor)
+        {
+            int aimX = anchor % FormationUtility.LaneCount - sourceCell % FormationUtility.LaneCount;
+            int aimY = anchor / FormationUtility.LaneCount - sourceCell / FormationUtility.LaneCount;
+            if (Mathf.Abs(aimX) > Mathf.Abs(aimY)) { forwardX = System.Math.Sign(aimX); forwardY = 0; }
+            else forwardY = System.Math.Sign(aimY);
+        }
+        if (sourceCell == anchor && facing != Vector2Int.zero) { forwardX = facing.x; forwardY = facing.y; }
+        int dy = dx * forwardX + depth * forwardY;
+        dx = dx * forwardY - depth * forwardX;
+        switch (targetArea)
+        {
+            case SkillTargetArea.Single: return cell == anchor;
+            case SkillTargetArea.Adjacent: return dy == 0 && Mathf.Abs(dx) <= 1;
+            case SkillTargetArea.Pierce: return dx == 0 && dy >= 0 && dy <= 1;
+            case SkillTargetArea.CustomRelative: return areaCells != null && areaCells.Contains(new Vector2Int(dx, dy));
+            default: return false;
+        }
+    }
+
+    public bool CanAimAt(CharacterManager actor, CharacterManager anchor)
+    {
+        if (installedObject != null || actor?.character == null || anchor?.character?.IsAlive != true) return false;
+        if (aimType == SkillAimType.Tile) return true;
+        var faction = actor == anchor ? SkillTargetFaction.Self : actor.character.IsMine == anchor.character.IsMine
+            ? SkillTargetFaction.Ally : SkillTargetFaction.Enemy;
+        return (aimFactions & faction) != 0;
+    }
+
+    public bool CanAffect(CharacterManager actor, CharacterManager recipient)
+    {
+        if (actor?.character == null || recipient?.character?.IsAlive != true) return false;
+        var faction = actor == recipient ? SkillTargetFaction.Self : actor.character.IsMine == recipient.character.IsMine
+            ? SkillTargetFaction.Ally : SkillTargetFaction.Enemy;
+        return (affectedFactions & faction) != 0;
+    }
+
+    public bool AllowsCounter(SkillDefinitionSO counter, bool protectingOther = false)
+    {
+        return (protectingOther ? allowAllyProtection && deliveryType != SkillDeliveryType.Ground : allowSelfCounter) && counter != null && counter.counterActionType != CounterActionType.None &&
+            (allowedCounters & (SkillCounterKinds)(1 << ((int)counter.counterActionType - 1))) != 0;
+    }
 
     [Tooltip("몬스터 전용 스킬이면 일반 보상/상점/스킬북 풀에서 제외")]
     public bool monsterOnly;
@@ -89,6 +185,14 @@ public class SkillDefinitionSO : ScriptableObject
 
     private void OnValidate()
     {
+        if (deliveryType == SkillDeliveryType.Ground)
+        {
+            aimType = SkillAimType.Tile;
+            isRangedSkill = true;
+        }
+        if (aimType == SkillAimType.Tile)
+            isRangedSkill = true;
+
         isStatusEffectSkill =
             statusEffects != null && statusEffects.Count > 0;
 
@@ -203,7 +307,13 @@ public class SkillDefinitionSO : ScriptableObject
             string damageTypeText = GetSkillTypeText(component.damageType);
             string attributeText = GetAttributeText(component.attribute);
 
-            if (hitCount <= 1)
+            if (targetArea != SkillTargetArea.Single && !Mathf.Approximately(secondaryTargetDamageMultiplier, 1f))
+            {
+                int secondary = Mathf.RoundToInt(component.damageMultiplier * Mathf.Max(0f, secondaryTargetDamageMultiplier) * 100f);
+                string hits = hitCount > 1 ? $" × {hitCount}회" : "";
+                lines.Add($"{attributeText} {damageTypeText} 피해 · 지정 칸 {percent}% / 다른 칸 {secondary}%{hits}");
+            }
+            else if (hitCount <= 1)
                 lines.Add($"{attributeText} {damageTypeText} 피해 {percent}%");
             else
                 lines.Add($"{attributeText} {damageTypeText} 피해 {percent}% × {hitCount}회");
@@ -295,7 +405,7 @@ public class SkillDefinitionSO : ScriptableObject
 
     public bool ShouldUseOffHand(CharacterData character)
     {
-        if (character == null)
+        if (character == null || discipline == SkillDiscipline.MartialArt)
             return false;
 
         WeaponDefinitionSO mainWeapon = character.GetMainWeapon();
@@ -387,6 +497,15 @@ public class SkillDefinitionSO : ScriptableObject
         WeaponDefinitionSO mainWeapon = character.GetMainWeapon();
         WeaponDefinitionSO subWeapon = character.GetSubWeapon();
 
+        if (equipmentRequirement.requireTwoHandedMainWeapon &&
+            (mainWeapon == null || mainWeapon.weaponTags?.Contains(WeaponTag.TwoHanded) != true))
+            return false;
+
+        if (equipmentRequirement.requireMainWeaponAttribute &&
+            (mainWeapon == null || mainWeapon.attributes?.Contains(equipmentRequirement.mainWeaponAttribute) != true ||
+             equipmentRequirement.excludedMainWeaponTypes?.Contains(mainWeapon.weaponType) == true))
+            return false;
+
         if (equipmentRequirement.requireMainHandEmpty && mainWeapon != null)
             return false;
 
@@ -461,6 +580,9 @@ public class SkillDefinitionSO : ScriptableObject
                 continue;
 
             if (!IsWeaponAttribute(component.attribute))
+                continue;
+
+            if (discipline == SkillDiscipline.MartialArt && component.attribute == SkillAttribute.Smash)
                 continue;
 
             bool mainSupports =

@@ -93,8 +93,16 @@ public class TraitSelectionUI : MonoBehaviour
             }
 
             int traitCost = DetermineTraitCost(traitButton.trait);
-            traitButton.button.interactable = traitCost <= 0 || availableTraitPoints >= traitCost;
+            traitButton.button.interactable = (traitCost <= 0 || availableTraitPoints >= traitCost) && !ConflictsWithStartingAptitude(traitButton.trait);
         }
+    }
+
+    private bool ConflictsWithStartingAptitude(TraitDefinitionSO trait)
+    {
+        var character = characterCreation?.characterManager?.character;
+        return character != null && (character.originId == 1005 || character.originId == 1006) &&
+            TraitGenerationUtility.IsElementalAptitude(trait.id) && character.Traits.Exists(t =>
+                t != null && TraitGenerationUtility.IsElementalAptitude(t.traitId));
     }
 
     public int DetermineTraitCost(TraitDefinitionSO trait)
@@ -113,7 +121,7 @@ public class TraitSelectionUI : MonoBehaviour
 
         int traitCost = DetermineTraitCost(trait);
 
-        if (traitCost > 0 && availableTraitPoints < traitCost)
+        if (ConflictsWithStartingAptitude(trait) || (traitCost > 0 && availableTraitPoints < traitCost))
             return;
 
         foreach (Transform child in leftPanelContent)

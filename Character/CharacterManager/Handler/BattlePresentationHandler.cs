@@ -1,5 +1,6 @@
-using System.Collections;
+﻿using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using Jorjouto.AnimComposerSystem;
 using UnityEngine;
 using UnityEngine.Playables;
@@ -8,10 +9,13 @@ public class BattlePresentationHandler : MonoBehaviour
 {
     [SerializeField] private Animator animator;
     [SerializeField] private float moveSpeed = 12f;
+    [SerializeField, Min(0.1f)] private float formationWalkSpeed = 2.5f;
     [SerializeField] private float rotationSpeed = 1440f;
     [SerializeField] private float battleAnimationSpeed = 1.5f;
     [SerializeField] private float hitReactionAnimationSpeed = 1f;
     [SerializeField] private float standardSingleHitClipDuration = 2.6333334f;
+    [SerializeField, Min(0.01f), Tooltip("전투 연출용 몸체 반경. 기본 0.35m. 무기와 VFX 크기는 포함하지 않습니다.")]
+    private float presentationBodyRadius = 0.35f;
 
     private const float MovementAnimationSpeed = 2f;
     private const float MinimumSkillPlaybackTimeout = 2f;
@@ -29,9 +33,16 @@ public class BattlePresentationHandler : MonoBehaviour
     private Coroutine skillSequenceCoroutine;
     private bool isPlayingSkillSequence;
     private bool isSkillImpactReady;
+    private bool isFinalSkillComposer = true;
+    private bool canBlendIntoNextSkill;
     private float skillPlaybackDeadline;
     private Vector3 homePosition;
     private Quaternion homeRotation;
+    private bool turningToIdle;
+    private Transform facingTarget;
+    internal Transform IdleFacingTarget { private get; set; }
+    internal Vector3 TravelDirection { get; private set; }
+    private bool continuingRun;
     private bool hasHomePose;
     private Coroutine deathPoseCoroutine;
     private Transform bowString;
@@ -39,6 +50,22 @@ public class BattlePresentationHandler : MonoBehaviour
     private Vector3 bowStringRestLocalPosition;
     private float bowStringPullWeight;
     private bool isAnimatingBowString;
+    private float impactPauseUntil;
+    private Animator impactPausedAnimator;
+    private float impactPausedAnimatorSpeed;
+    private AnimCoordinatorComponent impactPausedCoordinator;
+    private Transform reactionSpine;
+    private Transform evadeHips;
+    private Quaternion spinePoseBeforeReaction;
+    private Vector3 hipsPoseBeforeCorrection;
+    private Vector3 evadeStartHipsPosition;
+    private bool spinePoseAdjusted;
+    private bool hipsPoseAdjusted;
+    private float counterImpactStart = -1f;
+    private Vector3 counterImpactAxis;
+    private float counterImpactAngle;
+    private Coroutine reactionPoseRestore;
+    private static readonly WaitForEndOfFrame reactionFrameEnd = new();
 
     private static readonly int LocomotionHash = Animator.StringToHash("Locomotion");
     private static readonly int LocomotionStateHash = Animator.StringToHash("Base Layer.Blend Tree");
@@ -48,6 +75,8 @@ public class BattlePresentationHandler : MonoBehaviour
 
     public bool IsMoving { get; private set; }
     public Vector3 HomePosition => homePosition;
+    internal bool HasHomeOffset => hasHomePose && (transform.position - homePosition).sqrMagnitude > 0.0001f;
+    internal float PresentationBodyRadius => presentationBodyRadius * Mathf.Max(Mathf.Abs(transform.lossyScale.x), Mathf.Abs(transform.lossyScale.z));
     public Animator Animator => animator;
     public float SkillAnimationSpeed
     {
@@ -62,6 +91,7 @@ public class BattlePresentationHandler : MonoBehaviour
     public bool CurrentSkillUsesOffHand { get; private set; }
     public SkillDefinitionSO CurrentSkill { get; private set; }
     public Transform CurrentSkillTarget { get; private set; }
+    internal SkillQueueData AreaVfxAction { get; private set; }
 
     private void Awake()
     {
@@ -74,6 +104,11 @@ public class BattlePresentationHandler : MonoBehaviour
 
     private void OnDisable()
     {
+        facingTarget = null;
+        IdleFacingTarget = null;
+        TravelDirection = Vector3.zero;
+        continuingRun = false;
+        IsMoving = false;
         if (deathPoseCoroutine != null)
         {
             StopCoroutine(deathPoseCoroutine);
@@ -83,8 +118,111 @@ public class BattlePresentationHandler : MonoBehaviour
         StopSkill();
     }
 
+    private IEnumerator RestoreReactionAfterFrame()
+    {
+        yield return reactionFrameEnd;
+        RestoreReactionPose();
+        reactionPoseRestore = null;
+    }
+
+    private void RestoreReactionPose()
+    {
+        if (spinePoseAdjusted && reactionSpine != null)
+            reactionSpine.localRotation = spinePoseBeforeReaction;
+        if (hipsPoseAdjusted && evadeHips != null)
+            evadeHips.localPosition = hipsPoseBeforeCorrection;
+        spinePoseAdjusted = false;
+        hipsPoseAdjusted = false;
+    }
+
+    private readonly List<UnityEngine.Animations.ParentConstraint> headAttachments = new();
+
     private void LateUpdate()
     {
+        if (facingTarget != null && !IsMoving)
+        {
+            Vector3 direction = Vector3.ProjectOnPlane(facingTarget.position - transform.position, Vector3.up);
+            if (direction.sqrMagnitude > 0.0001f)
+            {
+                var rotation = Quaternion.LookRotation(direction, Vector3.up);
+                transform.rotation = Quaternion.RotateTowards(transform.rotation, rotation,
+                    Mathf.Clamp(rotationSpeed, 1f, 900f) * Time.deltaTime);
+                if (Quaternion.Angle(transform.rotation, rotation) < 0.1f) facingTarget = null;
+            }
+            else facingTarget = null;
+        }
+        else if (IdleFacingTarget != null && !IsMoving && !IsPlayingSkill && TurnManager.Instance?.IsBattleInProgress == true)
+        {
+            Vector3 direction = Vector3.ProjectOnPlane(IdleFacingTarget.position - transform.position, Vector3.up);
+            if (direction.sqrMagnitude > 0.0001f)
+                transform.rotation = Quaternion.RotateTowards(transform.rotation, Quaternion.LookRotation(direction),
+                    Mathf.Clamp(rotationSpeed, 1f, 360f) * Time.deltaTime);
+            turningToIdle = true;
+        }
+        else if (turningToIdle && !IsMoving && !IsPlayingSkill &&
+            TurnManager.Instance?.IsBattleInProgress == true && !TurnManager.Instance.FormationMoveInProgress &&
+            BattlePresentationDirector.Instance?.IsPresenting == false)
+        {
+            transform.rotation = Quaternion.RotateTowards(transform.rotation, homeRotation,
+                Mathf.Clamp(rotationSpeed, 1f, 360f) * Time.deltaTime);
+            turningToIdle = Quaternion.Angle(transform.rotation, homeRotation) > 0.1f;
+        }
+        if (evadeHips != null && CurrentSkill?.counterActionType == CounterActionType.Evade && IsPlayingSkill)
+        {
+            hipsPoseBeforeCorrection = evadeHips.localPosition;
+            Vector3 displacement = evadeHips.parent.TransformVector(hipsPoseBeforeCorrection - evadeStartHipsPosition);
+            float backwardDistance = Vector3.Dot(displacement, transform.forward);
+            if (backwardDistance < 0f)
+            {
+                evadeHips.position -= transform.forward * backwardDistance * 0.5f;
+                hipsPoseAdjusted = true;
+            }
+        }
+
+        if (reactionSpine != null && counterImpactStart >= 0f)
+        {
+            float elapsed = Time.time - counterImpactStart;
+            if (elapsed < 0.18f)
+            {
+                float weight = elapsed < 0.03f ? Mathf.Clamp01(elapsed / 0.03f) :
+                    1f - Mathf.SmoothStep(0f, 1f, (elapsed - 0.03f) / 0.15f);
+                spinePoseBeforeReaction = reactionSpine.localRotation;
+                reactionSpine.rotation = Quaternion.AngleAxis(counterImpactAngle * weight, counterImpactAxis) * reactionSpine.rotation;
+                spinePoseAdjusted = true;
+            }
+            else counterImpactStart = -1f;
+        }
+
+        if (spinePoseAdjusted || hipsPoseAdjusted || IsPlayingSkill)
+            foreach (var attachment in headAttachments)
+            {
+                if (attachment == null || !attachment.isActiveAndEnabled || !attachment.constraintActive ||
+                    attachment.weight != 1f) continue;
+                int activeSource = -1;
+                bool blended = false;
+                for (int i = 0; i < attachment.sourceCount; i++)
+                {
+                    float weight = attachment.GetSource(i).weight;
+                    if (weight <= 0f) continue;
+                    if (weight != 1f || activeSource >= 0) { blended = true; break; }
+                    activeSource = i;
+                }
+                if (blended || activeSource < 0) continue;
+                var source = attachment.GetSource(activeSource);
+                if (source.sourceTransform == null) continue;
+                attachment.transform.SetPositionAndRotation(source.sourceTransform.TransformPoint(attachment.GetTranslationOffset(activeSource)),
+                    source.sourceTransform.rotation * Quaternion.Euler(attachment.GetRotationOffset(activeSource)));
+            }
+        if ((spinePoseAdjusted || hipsPoseAdjusted) && reactionPoseRestore == null)
+            reactionPoseRestore = StartCoroutine(RestoreReactionAfterFrame());
+
+        if (impactPauseUntil > 0f)
+        {
+            if (Time.unscaledTime < impactPauseUntil)
+                return;
+            RestoreImpactPause();
+        }
+
         if (!isAnimatingBowString || bowString == null || bowStringHandTarget == null)
             return;
 
@@ -114,59 +252,138 @@ public class BattlePresentationHandler : MonoBehaviour
 
     public void CaptureHomePose()
     {
+        IdleFacingTarget = null;
         homePosition = transform.position;
         homeRotation = transform.rotation;
+        facingTarget = null;
+        turningToIdle = false;
         hasHomePose = true;
     }
 
-    public IEnumerator MoveTo(Vector3 destination)
+    internal void SetBattleHome(Vector3 position)
+    {
+        homePosition = position;
+        hasHomePose = true;
+    }
+
+    internal void SetIdleFacing(Vector3 direction)
+    {
+        direction.y = 0f;
+        if (direction.sqrMagnitude <= 0.0001f) return;
+        homeRotation = Quaternion.LookRotation(direction, Vector3.up);
+        turningToIdle = Quaternion.Angle(transform.rotation, homeRotation) > 0.1f;
+    }
+
+    public IEnumerator MoveTo(Vector3 destination, bool walking = false, Transform facing = null)
+        => MoveAlongPath(new[] { destination }, walking, facing);
+
+    internal IEnumerator RunToAttack(Vector3 destination, bool continueRun = false)
+        => MoveAlongPath(new[] { destination }, speedScale: 2f / 3f, continueRun: continueRun);
+
+    internal IEnumerator MoveAlongPath(IReadOnlyList<Vector3> path, bool walking = false, Transform facing = null,
+        float speedScale = 1f, bool continueRun = false, System.Func<int, bool> onArrival = null)
+    {
+        if (path.Count == 0) yield break;
+        IsMoving = true;
+        facingTarget = null;
+        bool arrived = false;
+        float travelSpeed = walking ? Mathf.Max(0.1f, formationWalkSpeed) : moveSpeed;
+        float playbackSpeed = walking ? 1f : MovementAnimationSpeed;
+        var character = GetComponentInParent<CharacterManager>()?.character;
+        var monster = character != null && character.monsterRoleId > 0
+            ? GameDataRegistry.Instance?.GetMonsterRole(character.monsterRoleId)?.baseMonster : null;
+        if (!walking && monster != null && monster.movementSpeedAtUnitScale > 0f && animator != null)
+        {
+            var scale = animator.transform.lossyScale;
+            float strideSpeed = monster.movementSpeedAtUnitScale *
+                Mathf.Max(Mathf.Abs(scale.x), Mathf.Abs(scale.y), Mathf.Abs(scale.z));
+            playbackSpeed = travelSpeed / Mathf.Max(0.1f, strideSpeed);
+        }
+        travelSpeed *= speedScale;
+        playbackSpeed *= speedScale;
+        try
+        {
+            if (!continuingRun && (path.Count > 1 || (path[0] - transform.position).sqrMagnitude > 0.0025f))
+            {
+                StopSkill();
+                SetAnimatorPlaybackSpeed(playbackSpeed);
+                SetLocomotion(walking ? 1f : 2f);
+                if (animCoordinator != null)
+                {
+                    if (animCoordinator.LocomotionPlayable.HasState(0, LocomotionStateHash))
+                        animCoordinator.PlayAnimatorStateWithBlend(LocomotionStateHash, 0, 0.1f);
+                }
+                else if (animator != null && animator.HasState(0, LocomotionStateHash))
+                    animator.CrossFadeInFixedTime(LocomotionStateHash, 0.1f, 0);
+            }
+
+            int index = 0;
+            while (index < path.Count)
+            {
+                Vector3 destination = path[index];
+                Vector3 direction = destination - transform.position;
+                Vector3 flatMoveDirection = direction;
+                flatMoveDirection.y = 0f;
+                TravelDirection = flatMoveDirection.normalized;
+                float stepSpeed = travelSpeed;
+
+                if (flatMoveDirection.sqrMagnitude > 0.0001f)
+                {
+                    Vector3 look = facing != null ? Vector3.ProjectOnPlane(facing.position - transform.position, Vector3.up) : flatMoveDirection;
+                    Quaternion targetRotation = look.sqrMagnitude > 0.0001f ? Quaternion.LookRotation(look, Vector3.up) : transform.rotation;
+                    transform.rotation = Quaternion.RotateTowards(
+                        transform.rotation,
+                        targetRotation,
+                        Mathf.Clamp(rotationSpeed, 1f, 720f) * Time.deltaTime);
+                }
+
+                transform.position = Vector3.MoveTowards(
+                    transform.position,
+                    destination,
+                    stepSpeed * Time.deltaTime);
+
+                if ((destination - transform.position).sqrMagnitude <= 0.0025f)
+                {
+                    transform.position = destination;
+                    if (onArrival != null && !onArrival(index)) yield break;
+                    if (++index == path.Count) break;
+                }
+                yield return null;
+            }
+            arrived = true;
+        }
+        finally
+        {
+            continuingRun = arrived && continueRun;
+            if (!continuingRun) StopMovementAnimation();
+        }
+    }
+
+    internal IEnumerator AdjustCombatDistance(Vector3 destination, float duration, Transform facingTarget = null)
     {
         IsMoving = true;
-        SetAnimatorPlaybackSpeed(MovementAnimationSpeed);
-
-        Vector3 flatDirection = destination - transform.position;
-        flatDirection.y = 0f;
-
-        if (flatDirection.sqrMagnitude > 0.0025f)
+        Vector3 start = transform.position;
+        Quaternion startRotation = transform.rotation;
+        destination.y = start.y;
+        float seconds = Mathf.Max(0.01f, duration);
+        try
         {
-            StopSkill();
-            SetLocomotion(2f);
-            if (animCoordinator != null)
+            for (float elapsed = 0f; elapsed < seconds; elapsed += Time.deltaTime)
             {
-                if (animCoordinator.LocomotionPlayable.HasState(0, LocomotionStateHash))
-                    animCoordinator.PlayAnimatorStateWithBlend(LocomotionStateHash, 0, 0.1f);
+                float t = Mathf.SmoothStep(0f, 1f, elapsed / seconds);
+                transform.position = Vector3.Lerp(start, destination, t);
+                if (facingTarget != null)
+                {
+                    Vector3 direction = Vector3.ProjectOnPlane(facingTarget.position - destination, Vector3.up);
+                    if (direction.sqrMagnitude > 0.0001f)
+                        transform.rotation = Quaternion.Slerp(startRotation, Quaternion.LookRotation(direction), t);
+                }
+                yield return null;
             }
-            else if (animator != null && animator.HasState(0, LocomotionStateHash))
-                animator.CrossFadeInFixedTime(LocomotionStateHash, 0.1f, 0);
+            transform.position = destination;
+            if (facingTarget != null) FaceTarget(facingTarget);
         }
-
-        while ((destination - transform.position).sqrMagnitude > 0.0025f)
-        {
-            Vector3 direction = destination - transform.position;
-            Vector3 flatMoveDirection = direction;
-            flatMoveDirection.y = 0f;
-
-            if (flatMoveDirection.sqrMagnitude > 0.0001f)
-            {
-                Quaternion targetRotation = Quaternion.LookRotation(flatMoveDirection.normalized, Vector3.up);
-                transform.rotation = Quaternion.RotateTowards(
-                    transform.rotation,
-                    targetRotation,
-                    rotationSpeed * Time.deltaTime);
-            }
-
-            transform.position = Vector3.MoveTowards(
-                transform.position,
-                destination,
-                moveSpeed * Time.deltaTime);
-
-            yield return null;
-        }
-
-        transform.position = destination;
-        SetLocomotion(0f);
-        SetAnimatorPlaybackSpeed(battleAnimationSpeed);
-        IsMoving = false;
+        finally { IsMoving = false; }
     }
 
     public IEnumerator MoveBackToHome()
@@ -174,7 +391,18 @@ public class BattlePresentationHandler : MonoBehaviour
         if (!hasHomePose)
             yield break;
 
-        yield return MoveTo(homePosition);
+        if ((homePosition - transform.position).sqrMagnitude <= 0.36f)
+            yield return AdjustCombatDistance(homePosition, 0.12f);
+        else
+            yield return MoveTo(homePosition);
+        Quaternion arrivalRotation = transform.rotation;
+        float turnDuration = Mathf.Min(0.15f, Quaternion.Angle(arrivalRotation, homeRotation) / Mathf.Max(1f, rotationSpeed));
+        for (float elapsed = 0f; elapsed < turnDuration; elapsed += Time.deltaTime)
+        {
+            transform.rotation = Quaternion.Slerp(arrivalRotation, homeRotation,
+                Mathf.SmoothStep(0f, 1f, elapsed / turnDuration));
+            yield return null;
+        }
         transform.rotation = homeRotation;
     }
 
@@ -200,7 +428,7 @@ public class BattlePresentationHandler : MonoBehaviour
             position.y += Mathf.Sin(t * Mathf.PI) * jumpHeight;
 
             transform.position = position;
-            transform.rotation = startRotation;
+            transform.rotation = Quaternion.Slerp(startRotation, homeRotation, eased);
             yield return null;
         }
 
@@ -212,14 +440,18 @@ public class BattlePresentationHandler : MonoBehaviour
 
     public void FaceTarget(Transform target)
     {
-        if (target == null)
-            return;
+        IdleFacingTarget = null;
+        facingTarget = null;
+        if (target == null) return;
+        Vector3 direction = Vector3.ProjectOnPlane(target.position - transform.position, Vector3.up);
+        if (direction.sqrMagnitude > 0.0001f && Vector3.Angle(transform.forward, direction) > 0.1f)
+            facingTarget = target;
+    }
 
-        Vector3 direction = target.position - transform.position;
-        direction.y = 0f;
-
-        if (direction.sqrMagnitude > 0.0001f)
-            transform.rotation = Quaternion.LookRotation(direction.normalized, Vector3.up);
+    internal IEnumerator TurnToTarget(Transform target)
+    {
+        FaceTarget(target);
+        while (facingTarget != null && isActiveAndEnabled) yield return null;
     }
 
     public void SetLocomotion(float value)
@@ -255,11 +487,36 @@ public class BattlePresentationHandler : MonoBehaviour
 
     public void PlaySkill(SkillDefinitionSO skill, Transform target)
     {
+        PlaySkill(skill, target, null);
+    }
+
+    internal void PlaySkill(SkillDefinitionSO skill, Transform target, SkillQueueData areaAction)
+    {
         ScriptableObject_AnimComposer composer = GetSkillComposer(skill);
 
-        StopSkill();
+        if (canBlendIntoNextSkill && composer != null &&
+            activeSkillComposer != null && activeSkillComposer.IsPlaying &&
+            CurrentSkill != null && !CurrentSkill.isCounterSkill &&
+            skill != null && !skill.isCounterSkill &&
+            CurrentSkillTarget == target && CurrentSkill.isRangedSkill == skill.isRangedSkill)
+        {
+            if (skillSequenceCoroutine != null)
+                StopCoroutine(skillSequenceCoroutine);
+            skillSequenceCoroutine = null;
+            isPlayingSkillSequence = false;
+            ResetBowString();
+        }
+        else
+        {
+            StopSkill();
+        }
+        canBlendIntoNextSkill = false;
+        isFinalSkillComposer = true;
         CurrentSkill = skill;
         CurrentSkillTarget = target;
+        AreaVfxAction = areaAction;
+        if (evadeHips != null && skill?.counterActionType == CounterActionType.Evade)
+            evadeStartHipsPosition = evadeHips.localPosition;
 
         CharacterManager manager = GetComponentInParent<CharacterManager>();
         CurrentSkillUsesOffHand = skill != null && manager != null &&
@@ -320,6 +577,35 @@ public class BattlePresentationHandler : MonoBehaviour
         return composer != null ? composer : skill.composer;
     }
 
+    internal bool HasFlyingSpell => activeSkillComposer?.ActionBlocks.Any(block =>
+        block != null && !block.IsDisabled && block.Action is ActionBlock_BattleProjectileVfx { releaseFraction: > 0f }) == true;
+
+    internal float ComposerTime => activeSkillComposer?.ElapsedTime ?? 0f;
+
+    internal IEnumerator WaitForSpellArrival()
+    {
+        var composer = activeSkillComposer;
+        if (composer == null) yield break;
+        float arrival = composer.ActionBlocks.Where(block => block != null && !block.IsDisabled &&
+            block.Action is ActionBlock_BattleProjectileVfx { releaseFraction: > 0f }).Max(block => block.EndTime);
+        while (activeSkillComposer == composer && composer.IsPlaying && composer.ElapsedTime < arrival && !HasSkillPlaybackTimedOut())
+            yield return null;
+    }
+
+    internal void PlayResolvedImpactEffects(SkillDefinitionSO skill, IReadOnlyList<CharacterManager> targets)
+    {
+        var composer = GetSkillComposer(skill);
+        if (composer?.Tracks == null) return;
+        foreach (var track in composer.Tracks)
+        {
+            if (track?.ActionBlocks == null) continue;
+            foreach (var block in track.ActionBlocks)
+                if (block != null && !block.IsDisabled && block.Action is ActionBlock_BattleProjectileVfx effect &&
+                    (effect.affectAreaTargets || effect.releaseFraction > 0f))
+                    effect.PlayResolvedImpacts(targets, transform.position, AreaVfxAction);
+        }
+    }
+
     public bool PlayComposer(ScriptableObject_AnimComposer composer)
     {
         float playbackRate = composer != null
@@ -366,6 +652,7 @@ public class BattlePresentationHandler : MonoBehaviour
 
     public IEnumerator WaitForSkill(float endSkipRatio = 0f)
     {
+        canBlendIntoNextSkill = false;
         while (IsPlayingSkill)
         {
             if (HasSkillPlaybackTimedOut())
@@ -375,12 +662,24 @@ public class BattlePresentationHandler : MonoBehaviour
                 yield break;
             }
 
-            if (endSkipRatio > 0f &&
-                activeSkillComposer != null &&
-                activeSkillComposer.ElapsedTime >=
-                activeSkillComposer.AnimationLength * (1f - Mathf.Clamp01(endSkipRatio)))
+            if (endSkipRatio > 0f && isFinalSkillComposer &&
+                activeSkillComposer != null && activeSkillComposer.IsPlaying)
             {
-                yield break;
+                float skipTime = Mathf.Min(activeSkillComposer.AnimationLength * Mathf.Clamp(endSkipRatio, 0f, 0.5f),
+                    0.22f * Mathf.Max(0.01f, Mathf.Abs(activeSkillComposer.PlayRate)));
+                float exitTime = activeSkillComposer.AnimationLength - skipTime;
+                bool hasActiveBlocks = false;
+                foreach (var block in activeSkillComposer.ActionBlocks)
+                {
+                    if (block == null || block.IsDisabled || block.Action == null) continue;
+                    exitTime = Mathf.Max(exitTime, block.EndTime);
+                    hasActiveBlocks |= block.Action.IsActive;
+                }
+                if (!hasActiveBlocks && activeSkillComposer.ElapsedTime >= exitTime)
+                {
+                    canBlendIntoNextSkill = true;
+                    yield break;
+                }
             }
 
             yield return null;
@@ -413,6 +712,8 @@ public class BattlePresentationHandler : MonoBehaviour
         bool foundContactBlock = false;
         float projectileContactTime = 0f;
         bool foundProjectileContact = false;
+        bool foundMeleeContact = false;
+        float meleeContactTime = 0f;
 
         if (composer.Tracks != null)
         {
@@ -434,6 +735,12 @@ public class BattlePresentationHandler : MonoBehaviour
                     }
 
                     string actionName = block.Action.CustomName;
+                    if (actionName == "Melee Impact")
+                    {
+                        meleeContactTime = foundMeleeContact ? Mathf.Min(meleeContactTime, block.StartTime) : block.StartTime;
+                        foundMeleeContact = true;
+                        continue;
+                    }
                     bool isContactBlock =
                         !string.IsNullOrEmpty(actionName) &&
                         (actionName.Contains("Impact") ||
@@ -455,14 +762,22 @@ public class BattlePresentationHandler : MonoBehaviour
         float playbackRate = GetSkillPlaybackRate(skill, composer);
         if (foundProjectileContact)
             contactTime = projectileContactTime;
+        else if (foundMeleeContact)
+            contactTime = meleeContactTime;
 
         return contactTime / Mathf.Max(0.01f, Mathf.Abs(playbackRate));
     }
 
     public float GetSkillVisualImpactLeadTime(SkillDefinitionSO skill)
     {
+        return TryGetSkillVisualImpactLeadTime(skill, out float time) ? time : 0f;
+    }
+
+    internal bool TryGetSkillVisualImpactLeadTime(SkillDefinitionSO skill, out float impactTime)
+    {
+        impactTime = 0f;
         if (skill == null)
-            return 0f;
+            return false;
 
         ScriptableObject_AnimComposer composer = GetSkillComposer(skill);
 
@@ -473,9 +788,10 @@ public class BattlePresentationHandler : MonoBehaviour
         }
 
         if (composer == null || composer.AnimationClip == null || composer.Tracks == null)
-            return 0f;
+            return false;
 
-        float impactTime = 0f;
+        bool foundImpact = false;
+        bool projectileImpact = HasProjectileImpactBlock(composer);
 
         foreach (AnimationTrack track in composer.Tracks)
         {
@@ -490,17 +806,24 @@ public class BattlePresentationHandler : MonoBehaviour
                     }
 
                     if (block.Action is ActionBlock_BattleProjectileVfx)
+                    {
                         impactTime = Mathf.Max(impactTime, block.EndTime);
-                    else if (IsSingleHitMeleeAttack(skill) && block.Action.CustomName == "Melee Impact")
-                        impactTime = Mathf.Max(impactTime, block.StartTime);
+                        foundImpact = true;
+                    }
+                    else if (!projectileImpact && block.Action.CustomName == "Melee Impact")
+                    {
+                        impactTime = foundImpact ? Mathf.Min(impactTime, block.StartTime) : block.StartTime;
+                        foundImpact = true;
+                    }
             }
         }
 
-        if (impactTime <= 0f)
-            return 0f;
+        if (!foundImpact)
+            return false;
 
         float playbackRate = GetSkillPlaybackRate(skill, composer);
-        return impactTime / Mathf.Max(0.01f, Mathf.Abs(playbackRate));
+        impactTime /= Mathf.Max(0.01f, Mathf.Abs(playbackRate));
+        return true;
     }
 
     private static bool HasProjectileImpactBlock(ScriptableObject_AnimComposer composer)
@@ -528,6 +851,15 @@ public class BattlePresentationHandler : MonoBehaviour
 
     public void StopSkill()
     {
+        if (reactionPoseRestore != null)
+        {
+            StopCoroutine(reactionPoseRestore);
+            reactionPoseRestore = null;
+        }
+        RestoreReactionPose();
+        counterImpactStart = -1f;
+        RestoreImpactPause();
+
         if (skillSequenceCoroutine != null)
         {
             StopCoroutine(skillSequenceCoroutine);
@@ -536,6 +868,8 @@ public class BattlePresentationHandler : MonoBehaviour
 
         isPlayingSkillSequence = false;
         isSkillImpactReady = true;
+        isFinalSkillComposer = true;
+        canBlendIntoNextSkill = false;
 
         if (animCoordinator != null)
             animCoordinator.InterruptAllAnimComposers(0f);
@@ -545,7 +879,44 @@ public class BattlePresentationHandler : MonoBehaviour
         CurrentSkillUsesOffHand = false;
         CurrentSkill = null;
         CurrentSkillTarget = null;
+        AreaVfxAction = null;
         ResetBowString();
+    }
+
+    internal void PauseForImpact(float duration)
+    {
+        if (duration <= 0f || animator == null || !isActiveAndEnabled)
+            return;
+
+        if (impactPauseUntil <= 0f)
+        {
+            impactPausedAnimator = animator;
+            impactPausedAnimatorSpeed = animator.speed;
+            impactPausedCoordinator = animCoordinator != null && animCoordinator.isActiveAndEnabled
+                ? animCoordinator : null;
+            if (impactPausedCoordinator != null)
+                impactPausedCoordinator.enabled = false;
+            animator.speed = 0f;
+        }
+
+        float previousEnd = Mathf.Max(Time.unscaledTime, impactPauseUntil);
+        impactPauseUntil = Mathf.Max(previousEnd, Time.unscaledTime + duration);
+        if (skillPlaybackDeadline > 0f)
+            skillPlaybackDeadline += (impactPauseUntil - previousEnd) * Time.timeScale;
+    }
+
+    private void RestoreImpactPause()
+    {
+        if (impactPauseUntil <= 0f)
+            return;
+
+        if (impactPausedAnimator != null)
+            impactPausedAnimator.speed = impactPausedAnimatorSpeed;
+        if (impactPausedCoordinator != null)
+            impactPausedCoordinator.enabled = true;
+        impactPausedAnimator = null;
+        impactPausedCoordinator = null;
+        impactPauseUntil = 0f;
     }
 
     private IEnumerator PlayComposerSequence(SkillDefinitionSO skill)
@@ -567,6 +938,7 @@ public class BattlePresentationHandler : MonoBehaviour
                 continue;
 
             bool isLastComposer = i == sequence.Count - 1;
+            isFinalSkillComposer = isLastComposer;
 
             if (isLastComposer)
                 isSkillImpactReady = true;
@@ -576,6 +948,12 @@ public class BattlePresentationHandler : MonoBehaviour
 
             while (IsActiveComposer(activeSkillComposer))
             {
+                if (impactPauseUntil > Time.unscaledTime)
+                {
+                    yield return null;
+                    continue;
+                }
+
                 if (HasSkillPlaybackTimedOut())
                 {
                     Debug.LogWarning($"{name}: {composer.name} 재생이 종료되지 않아 연속 스킬을 중단합니다.", composer);
@@ -603,9 +981,20 @@ public class BattlePresentationHandler : MonoBehaviour
                     float transitionTime = Mathf.Min(
                         activeSkillComposer.AnimationLength * 0.25f,
                         nextBlendTime * activeSkillComposer.PlayRate);
+                    if (skill.discipline == SkillDiscipline.Archery)
+                        transitionTime = Mathf.Max(transitionTime, activeSkillComposer.BlendOutTime - activeSkillComposer.BlendOutOffset);
+                    float transitionStart = activeSkillComposer.AnimationLength - transitionTime;
+                    bool hasActiveBlocks = false;
+                    foreach (var block in activeSkillComposer.ActionBlocks)
+                        if (block != null && !block.IsDisabled && block.Action != null)
+                        {
+                            if (skill.discipline == SkillDiscipline.Archery &&
+                                block.Action is Jorjouto.AnimComposerSystem.Sample.ActionBlock_PlaySoundSpatial { IsLooped: false }) continue;
+                            transitionStart = Mathf.Max(transitionStart, block.EndTime);
+                            hasActiveBlocks |= block.Action.IsActive;
+                        }
 
-                    if (activeSkillComposer.ElapsedTime >=
-                        activeSkillComposer.AnimationLength - transitionTime)
+                    if (!hasActiveBlocks && activeSkillComposer.ElapsedTime >= transitionStart)
                     {
                         break;
                     }
@@ -722,7 +1111,8 @@ public class BattlePresentationHandler : MonoBehaviour
 
     private bool IsActiveComposer(RuntimeAnimComposer composer)
     {
-        if (composer == null || animCoordinator == null || !animCoordinator.isActiveAndEnabled)
+        if (composer == null || animCoordinator == null ||
+            (!animCoordinator.isActiveAndEnabled && impactPausedCoordinator != animCoordinator))
             return false;
 
         int layer = composer.SourceAnimComposer.AnimationLayer;
@@ -755,8 +1145,24 @@ public class BattlePresentationHandler : MonoBehaviour
         SetTrigger(GotHitHash);
     }
 
+    internal void PlayCounterImpact(Vector3 attackPosition, bool parried)
+    {
+        if (reactionSpine == null || !isActiveAndEnabled) return;
+        Vector3 direction = transform.position - attackPosition;
+        direction.y = 0f;
+        if (direction.sqrMagnitude < 0.0001f) direction = -transform.forward;
+        counterImpactAxis = Vector3.Cross(Vector3.up, direction.normalized);
+        counterImpactAngle = parried ? 2.5f : 4f;
+        counterImpactStart = Time.time;
+    }
+
     public void PlayDeath()
     {
+        IdleFacingTarget = null;
+        facingTarget = null;
+        turningToIdle = false;
+        RestoreReactionPose();
+        counterImpactStart = -1f;
         SetAnimatorPlaybackSpeed(battleAnimationSpeed);
         SetTrigger(DeathHash);
 
@@ -802,8 +1208,11 @@ public class BattlePresentationHandler : MonoBehaviour
 
     public void StopMovementAnimation()
     {
+        TravelDirection = Vector3.zero;
+        continuingRun = false;
         IsMoving = false;
         SetLocomotion(0f);
+        SetAnimatorPlaybackSpeed(battleAnimationSpeed);
     }
 
     private void ConfigureAnimator(
@@ -811,13 +1220,44 @@ public class BattlePresentationHandler : MonoBehaviour
         bool overrideHumanoidController)
     {
         animatorParameters.Clear();
+        headAttachments.Clear();
         animCoordinator = null;
         twoHandedMovementLayer = -1;
+        reactionSpine = null;
+        evadeHips = null;
 
         if (animator == null)
             return;
 
         animCoordinator = animator.GetComponent<AnimCoordinatorComponent>();
+        if (animator.isHuman)
+        {
+            var head = animator.GetBoneTransform(HumanBodyBones.Head);
+            var leftHand = animator.GetBoneTransform(HumanBodyBones.LeftHand);
+            var rightHand = animator.GetBoneTransform(HumanBodyBones.RightHand);
+            foreach (var attachment in GetComponentsInChildren<UnityEngine.Animations.ParentConstraint>(true))
+            {
+                if (attachment.translationAxis != (UnityEngine.Animations.Axis)7 ||
+                    attachment.rotationAxis != (UnityEngine.Animations.Axis)7) continue;
+                for (int i = 0; i < attachment.sourceCount; i++)
+                    if (attachment.GetSource(i).sourceTransform is Transform source &&
+                        ((head != null && source.IsChildOf(head)) || (leftHand != null && source.IsChildOf(leftHand)) ||
+                         (rightHand != null && source.IsChildOf(rightHand))))
+                    { headAttachments.Add(attachment); break; }
+            }
+            reactionSpine = animator.GetBoneTransform(HumanBodyBones.Chest);
+            if (reactionSpine == null) reactionSpine = animator.GetBoneTransform(HumanBodyBones.Spine);
+            evadeHips = animator.GetBoneTransform(HumanBodyBones.Hips);
+        }
+        else
+        {
+            foreach (Transform bone in animator.GetComponentsInChildren<Transform>(true))
+            {
+                string boneName = bone.name.ToLowerInvariant();
+                if (evadeHips == null && (boneName.EndsWith("hips") || boneName.EndsWith("pelvis"))) evadeHips = bone;
+                if (reactionSpine == null && (boneName.EndsWith("spine") || boneName.EndsWith("chest"))) reactionSpine = bone;
+            }
+        }
 
         if (overrideHumanoidController &&
             humanoidController != null &&
@@ -878,6 +1318,12 @@ public class BattlePresentationHandler : MonoBehaviour
 
         while (elapsed < stateTimeout)
         {
+            if (impactPauseUntil > Time.unscaledTime)
+            {
+                yield return null;
+                continue;
+            }
+
             AnimatorStateInfo state = animCoordinator != null &&
                                       animCoordinator.LocomotionPlayable.IsValid()
                 ? animCoordinator.LocomotionPlayable.GetCurrentAnimatorStateInfo(0)

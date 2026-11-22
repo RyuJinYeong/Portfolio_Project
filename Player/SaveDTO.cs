@@ -30,7 +30,7 @@ public class PlayerSaveDTO
     public List<InventorySlotData> townShopStock;
     public List<TownShopBuybackItem> townShopBuyback = new();
     public List<DispatchData> dispatches = new();
-    public int[] facilityLevels = { 1, 1, 1, 1, 1, 1 };
+    public int[] facilityLevels = { 1, 1, 1, 1, 1, 1, 1 };
     public int facilityGoal = -1;
     public ExpeditionReportData expeditionReport;
 
@@ -38,6 +38,8 @@ public class PlayerSaveDTO
 
     public List<InventorySlotData> accountStorage = new();
     public List<InventorySlotData> expeditionStorage = new();
+    public List<string> inventoryFavorites = new();
+    public int companyInventorySort, expeditionInventorySort;
     public List<LostExpeditionInventoryData> lostExpeditionInventories = new();
 
     public List<GeneratedEquipmentData> generatedEquipments = new();

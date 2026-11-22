@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
@@ -23,6 +23,261 @@ public class TurnManager : MonoBehaviour
 
     private bool _stageStarted; // 중복 시작 방지 플래그
     private bool battleEnded;
+    private bool formationMovementAllowed;
+    internal bool IsAttackPhase => formationMovementAllowed;
+    private int formationMovesInProgress;
+    internal int stepsThisTurn;
+    internal int movementThisTurn = 2;
+    private bool finishTurnAfterFormationMove;
+    internal bool FormationMoveInProgress => formationMovesInProgress > 0;
+    internal bool PotionUsedThisTurn { get; private set; }
+
+    internal bool CanDrinkBattlePotion(CharacterManager actor)
+    {
+        var session = MultiplayerSession.Instance;
+        return IsBattleInProgress && !FormationMoveInProgress && actor != null && actor == currentCharacter &&
+            actor.isPlayerTurn && actor.character.IsAlive && actor.character.CurrentStamina >= 1 &&
+            actor.GetSkillQueue().Count == 0 && !PotionUsedThisTurn && session?.IsFriendlyMatch != true &&
+            (session?.IsBattleReplica == true ? session.Battle?.phase == MultiplayerSession.SharedBattlePhase.Attack : formationMovementAllowed);
+    }
+
+    internal bool DrinkBattlePotion(CharacterManager actor, List<InventorySlotData> storage, InventorySlotData slot)
+    {
+        if (!CanDrinkBattlePotion(actor) || MultiplayerSession.Instance?.IsBattleReplica == true ||
+            !SharedInventoryUtility.DrinkBattlePotion(actor, storage, slot)) return false;
+        PotionUsedThisTurn = true;
+        return true;
+    }
+
+    internal void FinishFatalPotion(CharacterManager actor)
+    {
+        if (actor.character.IsAlive) return;
+        actor.battlePresentationHandler?.SetDeadState(true);
+        if (!CheckBattleEnd()) StartCounterTurn();
+    }
+
+    internal int FormationCost(CharacterManager actor, List<int> path)
+    {
+        var board = SpawnPointManager.Instance;
+        if (path.Count == 1 && board.retreatActor == actor.character.ID &&
+            !board.terrain.Exists(p => p.lit && Mathf.Abs(p.cell / 4 - path[0] / 4) <= 1 && Mathf.Abs(p.cell % 4 - path[0] % 4) <= 1)) return 0;
+        int movement = Mathf.Max(1, actor.character.FinalSpecialStats.Movement);
+        int remainder = movementThisTurn == movement ? stepsThisTurn % movement : 0;
+        int paidStepsLeft = remainder == 0 ? 0 : movement - remainder;
+        return (Mathf.Max(0, path.Count - paidStepsLeft) + movement - 1) / movement;
+    }
+
+    public bool CanMoveFormation(CharacterManager actor, int slot)
+    {
+        if (!IsBattleInProgress || FormationMoveInProgress || actor == null || actor != currentCharacter ||
+            actor.character == null || !actor.character.IsAlive || !actor.isPlayerTurn ||
+            actor.GetSkillQueue().Count != 0 ||
+            actor.isInMeleeCombat || slot < 0 || slot >= FormationUtility.CellCount)
+            return false;
+        var session = MultiplayerSession.Instance;
+        if (session != null && session.IsSharedBattle)
+        {
+            if (session.IsBattleReplica)
+            {
+                if (session.Battle?.phase != MultiplayerSession.SharedBattlePhase.Attack) return false;
+            }
+            else if (!formationMovementAllowed) return false;
+        }
+        else if (!formationMovementAllowed) return false;
+        var board = SpawnPointManager.Instance;
+        if (board == null || actor.BattleCell == slot || board.IsOccupied(slot, actor)) return false;
+        var path = board.FindPath(actor, actor.BattleCell, slot, 0, false);
+        return path != null && FormationCost(actor, path) <= actor.character.CurrentStamina;
+    }
+
+    public void MoveFormation(CharacterManager actor, int slot)
+    {
+        if (!CanMoveFormation(actor, slot)) return;
+        var session = MultiplayerSession.Instance;
+        if (session != null && session.RouteBattleCommand("moveFormation", actor, index: slot)) return;
+        if (session != null && session.IsBattleReplica) return;
+        var path = SpawnPointManager.Instance.FindPath(actor, actor.BattleCell, slot, 0, false);
+        actor.character.CurrentStamina -= FormationCost(actor, path);
+        SpawnPointManager.Instance.retreatActor = null;
+        int movement = Mathf.Max(1, actor.character.FinalSpecialStats.Movement);
+        if (movementThisTurn != movement) stepsThisTurn = 0;
+        movementThisTurn = movement;
+        stepsThisTurn += path.Count;
+        actor.battleCell = slot;
+        StartCoroutine(WalkBattlePath(actor, path));
+        actor.UpdateCharacterUI();
+        UIManager.Instance?.characterTargeting?.StopTargetingAndClearConfirmedLines();
+    }
+
+    internal Coroutine StartTerrainStrike(CharacterManager actor, List<int> path, SkillDefinitionSO skill, Transform target, Action impact)
+    {
+        MultiplayerSession.Instance?.BroadcastTerrainStrike(actor, skill, path, SpawnPointManager.Instance.HitTerrain(target)?.cell ?? -1);
+        return StartCoroutine(Strike());
+        IEnumerator Strike()
+        {
+            bool interrupted = false;
+            int visited = 0;
+            int speed = Mathf.Max(1, actor.character.FinalSpecialStats.Movement);
+            int paidApproach = skill.GetApproachStamina(path.Count, actor);
+            formationMovesInProgress++;
+            try
+            {
+                if (path.Count > 0)
+                {
+                    actor.battleCell = path[path.Count - 1];
+                    var points = new List<Vector3>();
+                    foreach (int cell in path)
+                        if (SpawnPointManager.Instance.TryCellPosition(cell, out var at)) points.Add(at);
+                    yield return actor.battlePresentationHandler.MoveAlongPath(points, onArrival: i =>
+                    {
+                        visited = i + 1;
+                        bool proceed = ArriveAtCell(actor, path[i]);
+                        interrupted = !proceed;
+                        return proceed;
+                    });
+                    actor.battlePresentationHandler.CaptureHomePose();
+                }
+                if (interrupted && MultiplayerSession.Instance?.IsBattleReplica != true)
+                {
+                    int used = Mathf.Max(0, visited - skill.approachTiles);
+                    actor.character.CurrentStamina += skill.staminaCost + Mathf.Max(0, paidApproach - (used + speed - 1) / speed);
+                    actor.character.CurrentMentality += skill.mentalCost;
+                    finishTurnAfterFormationMove = false;
+                    actor.UpdateCharacterUI();
+                }
+                if (!interrupted && IsBattleInProgress && actor && actor.character.IsAlive && target)
+                {
+                    actor.battlePresentationHandler.FaceTarget(target);
+                    actor.battlePresentationHandler.PlaySkill(skill,target);
+                    yield return actor.battlePresentationHandler.WaitForSkillImpact();
+                    if (actor.battlePresentationHandler.TryGetSkillVisualImpactLeadTime(skill, out float delay) && delay > 0)
+                        yield return new WaitForSeconds(delay);
+                    if (actor.battlePresentationHandler.HasFlyingSpell) yield return actor.battlePresentationHandler.WaitForSpellArrival();
+                    if (IsBattleInProgress && actor && actor.character.IsAlive && target) impact?.Invoke();
+                    yield return actor.battlePresentationHandler.WaitForSkill();
+                }
+            }
+            finally { formationMovesInProgress = Mathf.Max(0, formationMovesInProgress - 1); }
+            UIManager.Instance?.RefreshCharacterInfo(actor);
+            if (MultiplayerSession.Instance?.IsBattleReplica == true || !IsBattleInProgress || CheckBattleEnd()) yield break;
+            if (finishTurnAfterFormationMove || !actor.character.IsAlive)
+            {
+                finishTurnAfterFormationMove = false;
+                StartCounterTurn();
+            }
+            else MultiplayerSession.Instance?.PublishBattleState(MultiplayerSession.SharedBattlePhase.Attack);
+            MultiplayerSession.Instance?.RefreshBattleControls();
+        }
+    }
+
+    private bool ArriveAtCell(CharacterManager actor, int cell)
+    {
+        if (MultiplayerSession.Instance?.IsBattleReplica == true) return true;
+        actor.battleCell = cell;
+        bool triggered = SpawnPointManager.Instance.EnterTerrain(actor, cell);
+        return actor.character.IsAlive && !triggered;
+    }
+
+    internal IEnumerator WalkBattlePath(CharacterManager actor, List<int> path)
+    {
+        formationMovesInProgress++;
+        var rotation = actor.transform.rotation;
+        IEnumerator movement = null;
+        int visited = 0;
+        bool interrupted = false;
+        int reservedSteps = stepsThisTurn;
+        int movementAtStart = Mathf.Max(1, movementThisTurn);
+        try
+        {
+            var points = new List<Vector3>(path.Count);
+            foreach (int cell in path)
+            {
+                if (!IsBattleInProgress || actor == null || !SpawnPointManager.Instance.TryCellPosition(cell, out var p)) yield break;
+                points.Add(p);
+            }
+            movement = actor.battlePresentationHandler?.MoveAlongPath(points, onArrival: i =>
+            {
+                visited = i + 1;
+                bool proceed = ArriveAtCell(actor, path[i]);
+                interrupted = !proceed;
+                return proceed;
+            });
+            while (movement != null && movement.MoveNext())
+            {
+                yield return movement.Current;
+                if (!IsBattleInProgress || actor == null || !actor.gameObject.activeInHierarchy) yield break;
+            }
+            if (interrupted && MultiplayerSession.Instance?.IsBattleReplica != true)
+            {
+                int actualSteps = Mathf.Max(0, reservedSteps - path.Count + visited);
+                int refund = (reservedSteps + movementAtStart - 1) / movementAtStart - (actualSteps + movementAtStart - 1) / movementAtStart;
+                actor.character.CurrentStamina += Mathf.Max(0, refund);
+                stepsThisTurn = actualSteps;
+                finishTurnAfterFormationMove = false;
+                actor.UpdateCharacterUI();
+            }
+            if (!interrupted && points.Count > 0 && actor.character.IsAlive) actor.transform.position = points[points.Count - 1];
+            if (actor.battlePresentationHandler != null && BattlePresentationDirector.Instance != null)
+            {
+                actor.battlePresentationHandler.SetBattleHome(actor.transform.position);
+                BattlePresentationDirector.Instance.RefreshIdleFacing(GameManager.Instance.GetAllCharacters());
+            }
+            else
+            {
+                actor.transform.rotation = rotation;
+                actor.battlePresentationHandler?.CaptureHomePose();
+            }
+        }
+        finally
+        {
+            (movement as IDisposable)?.Dispose();
+            formationMovesInProgress--;
+        }
+        UIManager.Instance?.RefreshCharacterInfo(actor);
+        MultiplayerSession.Instance?.RefreshBattleControls();
+        if (actor && !actor.character.IsAlive && currentCharacter == actor && MultiplayerSession.Instance?.IsBattleReplica != true)
+        {
+            finishTurnAfterFormationMove = false;
+            if (!CheckBattleEnd()) EndTurn();
+            yield break;
+        }
+        if (MultiplayerSession.Instance?.IsHost == true && IsBattleInProgress && IsAttackPhase)
+            MultiplayerSession.Instance.PublishBattleState(MultiplayerSession.SharedBattlePhase.Attack);
+        if (finishTurnAfterFormationMove && currentCharacter == actor)
+        {
+            finishTurnAfterFormationMove = false;
+            StartCounterTurn();
+        }
+    }
+
+    internal IEnumerator MoveFormationTo(CharacterManager actor, Vector3 destination, Quaternion rotation)
+    {
+        formationMovesInProgress++;
+        var handler = actor.battlePresentationHandler;
+        IEnumerator movement = handler != null ? handler.MoveTo(destination) : null;
+        try
+        {
+            while (IsBattleInProgress && isActiveAndEnabled && actor != null && actor.gameObject.activeInHierarchy && movement != null && movement.MoveNext())
+                yield return movement.Current;
+        }
+        finally
+        {
+            (movement as IDisposable)?.Dispose();
+            if (actor != null)
+            {
+                actor.transform.SetPositionAndRotation(destination, rotation);
+                handler?.CaptureHomePose();
+            }
+            formationMovesInProgress = Mathf.Max(0, formationMovesInProgress - 1);
+        }
+        UIManager.Instance?.RefreshCharacterInfo(actor);
+        MultiplayerSession.Instance?.RefreshBattleControls();
+        if (!FormationMoveInProgress && finishTurnAfterFormationMove)
+        {
+            finishTurnAfterFormationMove = false;
+            if (IsBattleInProgress && currentCharacter == actor) StartCounterTurn();
+        }
+    }
 
     private void Awake()
     {
@@ -49,6 +304,8 @@ public class TurnManager : MonoBehaviour
 
     private void OnDisable()
     {
+        formationMovesInProgress = 0;
+        finishTurnAfterFormationMove = false;
         if (gameManager != null)
             gameManager.RosterReady -= OnRosterReady;
     }
@@ -122,6 +379,12 @@ public class TurnManager : MonoBehaviour
 
             character.isPlayerTurn = false;
             character.hasExtraTurn = false;
+            character.battleCell = -1;
+            character.lastEvadedFrom = -1;
+            character.pendingEvadeCell = -1;
+            character.character?.StatusEffects?.RemoveAll(s => s?.statusEffectId == StatusEffectProcessor.WatchingStatusId ||
+                s?.statusEffectId == StatusEffectProcessor.LegInjuryStatusId);
+            character.character?.UpdateFinalSpecialStats();
             character.isInMeleeCombat = false;
             character.meleeTarget = null;
 
@@ -145,6 +408,7 @@ public class TurnManager : MonoBehaviour
             character.RecoverResources();
         }
 
+        SpawnPointManager.Instance?.GenerateTerrain(allCharacters);
         UpdateTurnQueue();
         Debug.Log("turn queue : "+turnQueue.Count);
         StartCoroutine(PrepareBattleWeapons(true));
@@ -211,6 +475,8 @@ public class TurnManager : MonoBehaviour
                 return;
             }
 
+            SpawnPointManager.Instance?.EndTerrainRound();
+            if (CheckBattleEnd()) return;
             UpdateTurnQueue(); // 큐 갱신
         }
 
@@ -232,6 +498,11 @@ public class TurnManager : MonoBehaviour
 
     private void BeginCurrentTurn()
     {
+        BattlePresentationDirector.Instance?.RefreshIdleFacing(allCharacters);
+        formationMovementAllowed = true;
+        stepsThisTurn = 0;
+        if (SpawnPointManager.Instance) SpawnPointManager.Instance.retreatActor = null;
+        PotionUsedThisTurn = false;
 
         Debug.Log("현재 Turn Queue.Count : " + turnQueue.Count + " 현재 턴 캐릭터 :" + currentCharacter.character.Name);
 
@@ -270,6 +541,12 @@ public class TurnManager : MonoBehaviour
     {
         var multiplayer = MultiplayerSession.Instance;
         if (multiplayer != null && multiplayer.IsBattleReplica) return;
+        if (FormationMoveInProgress)
+        {
+            finishTurnAfterFormationMove = true;
+            return;
+        }
+        formationMovementAllowed = false;
         if (currentCharacter.combatHandler.turnTimerCoroutine != null)
         {
             currentCharacter.combatHandler.StopCoroutine(
@@ -282,6 +559,13 @@ public class TurnManager : MonoBehaviour
             ClearCounterSkillQueues();
             currentCharacter.combatHandler.ResolveConcealForSkillQueue();
             currentCharacter.combatHandler.AutoAssignDefaultCounterSkills();
+            if (currentCharacter.GetSkillQueue().All(entry => entry.skill.allowedCounters == SkillCounterKinds.None ||
+                (!entry.skill.allowSelfCounter && (!entry.skill.allowAllyProtection || entry.skill.deliveryType == SkillDeliveryType.Ground)) || entry.GetTargets().All(victim =>
+                victim.character.IsMine == currentCharacter.character.IsMine)))
+            {
+                EndTurn();
+                return;
+            }
             Debug.Log("CounterTurn Start");
             if (enableTurnTimeLimit && !(multiplayer != null && multiplayer.IsSharedBattle))
             {
@@ -316,6 +600,12 @@ public class TurnManager : MonoBehaviour
         }
     }
 
+    internal void ReopenCounterTurn()
+    {
+        ClearDefenseSelection();
+        if (!CheckBattleEnd()) StartCounterTurn();
+    }
+
     private void DisableDefenseButtons(List<CharacterManager> manager)
     {
         if (manager == null)
@@ -339,15 +629,6 @@ public class TurnManager : MonoBehaviour
             return;
         }
 
-        List<SkillQueueData> incomingAttacks = currentCharacter.GetSkillQueue()
-            .Where(entry => entry != null && entry.skill != null &&
-                            entry.target != null && entry.target.character != null &&
-                            entry.target.character.IsAlive && !entry.target.character.IsMine)
-            .ToList();
-
-        if (incomingAttacks.Count == 0)
-            return;
-
         List<CharacterManager> monsters = allCharacters
             .Where(monster => monster != null && monster.character != null &&
                               monster.character.IsAlive && !monster.character.IsMine)
@@ -358,44 +639,43 @@ public class TurnManager : MonoBehaviour
 
         CharacterManager selectedProtector = null;
         CharacterManager selectedTarget = null;
-        int selectedScore = int.MinValue;
+        int selectedScore = 0;
+        var counters = monsters.ToDictionary(m => m, m => m.combatHandler.GetAvailableSkillDefinitions()
+            .Where(s => s.isCounterSkill && s.counterActionType != CounterActionType.Evade && s.CanBeUsedBy(m.character)).ToList());
 
-        foreach (SkillQueueData incomingAttack in incomingAttacks
-                     .OrderBy(entry => GetHealthRatio(entry.target)))
+        int selectedCell = -1;
+        foreach (var incomingAttack in currentCharacter.GetSkillQueue())
+        foreach (var target in incomingAttack.GetTargets())
         {
-            CharacterManager target = incomingAttack.target;
-
             foreach (CharacterManager protector in monsters)
             {
-                if (protector == target || !ShouldMonsterProtectAlly(protector, target))
-                    continue;
-
-                SkillDefinitionSO counterSkill = protector.combatHandler
-                    .GetAutomaticCounterSkillForProtection(
-                        incomingAttack.isConcealed && incomingAttack.revealLevel != RevealLevel.Full ? null : incomingAttack.skill, target);
-
-                if (counterSkill == null)
-                    continue;
-
-                float utility = protector.combatHandler.GetAICounterUtility(incomingAttack, counterSkill, target);
-                utility -= protector.combatHandler.GetProtectionSelectionCost(target) *
-                    (protector.character.personality == Personality.Aggressive ? 7f : 4f);
-                if (float.IsNegativeInfinity(utility)) continue;
-                int score = Mathf.RoundToInt(utility);
-
-                if (target.character.Type == CharacterType.Boss)
-                    score += 20;
-                else if (target.character.Type == CharacterType.Elite)
-                    score += 10;
-
-                score += Mathf.RoundToInt((GetHealthRatio(protector) - GetHealthRatio(target)) * 30f);
-
-                if (score <= selectedScore)
-                    continue;
-
-                selectedScore = score;
-                selectedProtector = protector;
-                selectedTarget = target;
+                if (protector == target || !incomingAttack.CanProtect(protector, target)) continue;
+                bool rangedWard = target.combatHandler.PrefersRangedAttacks();
+                var hidden = incomingAttack.isConcealed && incomingAttack.revealLevel != RevealLevel.Full;
+                var cells = hidden ? null : SkillQueueData.PreviewRoute(currentCharacter, incomingAttack.skill,
+                    incomingAttack.targetCell, incomingAttack);
+                var options = cells != null ? new HashSet<int>(cells) : new HashSet<int>();
+                options.Add(target.BattleCell);
+                foreach (var counter in counters[protector])
+                {
+                    float utility = protector.combatHandler.GetAICounterUtility(incomingAttack, counter, target);
+                    if (float.IsNegativeInfinity(utility)) continue;
+                    foreach (int cell in options)
+                    {
+                        if (!protector.combatHandler.CanSelectProtectionCell(incomingAttack, target, cell, out int cost, counter)) continue;
+                        int score = Mathf.RoundToInt(utility) - cost * (protector.character.personality == Personality.Aggressive ? 7 : 4);
+                        if (rangedWard && cell == protector.BattleCell) score += 10;
+                        if (target.character.Type == CharacterType.Boss) score += 20;
+                        else if (target.character.Type == CharacterType.Elite) score += 10;
+                        if (!rangedWard && !ShouldMonsterProtectAlly(protector, target)) score -= 12;
+                        score += Mathf.RoundToInt((GetHealthRatio(protector) - GetHealthRatio(target)) * 30f);
+                        if (score <= selectedScore) continue;
+                        selectedScore = score;
+                        selectedCell = cell;
+                        selectedProtector = protector;
+                        selectedTarget = target;
+                    }
+                }
             }
         }
 
@@ -404,7 +684,7 @@ public class TurnManager : MonoBehaviour
 
         defenseCharacter = selectedProtector;
         selectedProtector.combatHandler.isDefenseCharacter = true;
-        selectedProtector.combatHandler.SetDefenseTarget(selectedTarget);
+        selectedProtector.combatHandler.SetDefenseTarget(selectedTarget, selectedCell);
         Debug.Log($"{selectedProtector.character.Name}가 {selectedTarget.character.Name} 보호를 선택했습니다.");
     }
 
@@ -587,6 +867,32 @@ public class TurnManager : MonoBehaviour
         if (battleEnded)
             yield break;
 
+        if (currentCharacter?.character?.IsAlive == true && currentCharacter.combatHandler.resumeAfterDisplacement)
+        {
+            currentCharacter.combatHandler.resumeAfterDisplacement = false;
+            if (CheckBattleEnd()) yield break;
+            formationMovementAllowed = true;
+            currentCharacter.StartTurn(OnTurnEnd);
+            if (currentCharacter.character.IsMine) SetEndTurnButtonAction();
+            MultiplayerSession.Instance?.PublishBattleState(MultiplayerSession.SharedBattlePhase.Attack);
+            yield break;
+        }
+
+        var watched = currentCharacter?.combatHandler?.lastMeleeRecipient;
+        if (watched != null && MultiplayerSession.Instance?.IsBattleReplica != true)
+        {
+            foreach (var unit in allCharacters)
+                if (unit?.character?.StatusEffects?.RemoveAll(s => s?.statusEffectId == StatusEffectProcessor.WatchingStatusId &&
+                    s.sourceCharacterId == currentCharacter.character.ID) > 0) unit.UpdateCharacterUI();
+            if (currentCharacter.character.IsAlive && watched.character?.IsAlive == true &&
+                SpawnPointManager.Instance?.IsInMeleeRange(currentCharacter.BattleCell, watched.BattleCell, 1) == true)
+            {
+                StatusEffectProcessor.ApplyStatus(watched.character, new StatusEffectApplyData
+                    { statusEffectId = StatusEffectProcessor.WatchingStatusId, stackAmount = 1 }, currentCharacter.character.ID);
+                watched.UpdateCharacterUI();
+            }
+        }
+
         if (currentCharacter != null && currentCharacter.character.IsAlive)
         {
             int previousHp = currentCharacter.character.CurrentHp;
@@ -659,8 +965,10 @@ public class TurnManager : MonoBehaviour
             .ToList();
         bool allAlliesDead = allies.Count > 0 && allies.All(c => !c.character.IsAlive);
         bool allEnemiesDead = enemies.Count > 0 && enemies.All(c => !c.character.IsAlive);
+        bool reinforcementObjectRemains = SpawnPointManager.Instance != null &&
+            SpawnPointManager.Instance.terrain.Any(p => p.kind == SpawnPointManager.TerrainKind.Nest && p.hp > 0);
 
-        if (allEnemiesDead)
+        if (allEnemiesDead && !reinforcementObjectRemains)
         {
             HandleVictory();
             return true;
@@ -986,6 +1294,8 @@ public class TurnManager : MonoBehaviour
 
     private void StopBattleActions()
     {
+        SpawnPointManager.Instance?.ClearTerrain();
+        finishTurnAfterFormationMove = false;
         TooltipManager.Instance?.HideTooltip();
         turnQueue.Clear();
         DisableDefenseButtons(allCharacters);
@@ -1003,8 +1313,11 @@ public class TurnManager : MonoBehaviour
             character.isPlayerTurn = false;
             character.combatHandler?.StopAllCoroutines();
             character.character?.StatusEffects?.RemoveAll(effect => effect != null &&
+                (effect.statusEffectId == StatusEffectProcessor.WatchingStatusId ||
+                effect.statusEffectId == StatusEffectProcessor.LegInjuryStatusId ||
                 GameDataRegistry.Instance?.GetStatusEffect(effect.statusEffectId) is BuffDefinitionSO buff &&
-                StatusEffectProcessor.IsCounterImmunity(buff.effectType));
+                StatusEffectProcessor.IsCounterImmunity(buff.effectType)));
+            character.character?.UpdateFinalSpecialStats();
             character.UpdateCharacterUI();
         }
     }
@@ -1023,6 +1336,7 @@ public class TurnManager : MonoBehaviour
                 {
                     character.combatHandler.reservedProtectionStamina = 0;
                     character.combatHandler.protectionApproachUsed = false;
+                    character.combatHandler.protectionStepsUsed = 0;
                     character.combatHandler.isDefenseCharacter = false;
                     character.combatHandler.isDefenseTarget = false;
                     character.UpdateCharacterUI();
@@ -1081,6 +1395,9 @@ public class TurnManager : MonoBehaviour
 
     public void ApplySharedTurnState(MultiplayerSession.SharedBattleState state)
     {
+        stepsThisTurn = state.stepsThisTurn;
+        movementThisTurn = Mathf.Max(1, state.movementThisTurn);
+        PotionUsedThisTurn = state.potionUsed;
         var session = MultiplayerSession.Instance;
         allCharacters = GameManager.Instance.GetAllCharacters();
         currentCharacter = session.FindBattleCharacter(state.attacker);

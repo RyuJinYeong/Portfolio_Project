@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.Text;
 using TMPro;
 using Unity.VisualScripting.Antlr3.Runtime.Misc;
@@ -16,6 +16,11 @@ public class TooltipManager : MonoBehaviour
     public Text skillSpeedText;
     public Text costText;
     public Text descriptionText;
+    [SerializeField] private RectTransform skillRangePanel;
+    [SerializeField] private Text skillRangeCaption;
+    [SerializeField] private Image[] skillRangeCells;
+    [SerializeField] private GameObject[] skillRangeAnchors;
+    private float skillTooltipBaseHeight = -1f;
     public GameObject tooltipObject;
     public GameObject simpleTooltipObject;
     public Texture2D concealedSkillIcon;
@@ -151,12 +156,19 @@ public class TooltipManager : MonoBehaviour
                     return;
 
                 case RevealLevel.Full:
-                    ShowTooltip(queueData.skill, position);
-                    return;
+                    break;
             }
         }
 
         ShowTooltip(queueData.skill, position);
+        if (queueData.approachPath != null && !queueData.skill.isRangedSkill)
+        {
+            string approach = $"접근 {queueData.approachPath.Count}칸 · 기술 이동 {queueData.skill.approachTiles}칸 · 접근 지구력 {queueData.approachCost}";
+            if (costText != null) costText.text += $"\n{approach}";
+            else if (tooltipText != null) tooltipText.text += $"\n{approach}";
+        }
+        UpdateSkillRange(queueData.skill, queueData.targetFront, queueData.targetLane, false);
+        UpdateTooltipPosition(position);
     }
 
     public void ShowTooltip(SkillDefinitionSO skill, Vector3 position)
@@ -187,6 +199,7 @@ public class TooltipManager : MonoBehaviour
         if (descriptionText != null)
             descriptionText.text = BuildSkillDescription(skill);
 
+        UpdateSkillRange(skill, true, 1, true);
         UpdateTooltipPosition(position);
 
         if (skill.uid != 0 && activeTooltipObject != null)
@@ -432,7 +445,8 @@ public class TooltipManager : MonoBehaviour
         if (counterChanceText == null)
             return;
 
-        counterChanceText.text = $"{Mathf.Clamp(chance, 0, 100)}%" + (string.IsNullOrEmpty(costDescription) ? "" : "\n" + costDescription);
+        counterChanceText.text = (chance > 0 ? $"대응 성공률 {Mathf.Clamp(chance, 0, 100)}%" : "대응 불가") +
+            (string.IsNullOrEmpty(costDescription) ? "" : "\n" + costDescription);
         counterChanceText.color = SkillStyleUtility.Beats(counterStyle, attackStyle)
             ? counterChanceAdvantageColor
             : SkillStyleUtility.Beats(attackStyle, counterStyle)
@@ -458,12 +472,20 @@ public class TooltipManager : MonoBehaviour
             return;
 
         RectTransform chanceRect = counterChanceText.rectTransform;
-        Vector2 size = chanceRect.rect.size;
-        Vector2 position = cursorPosition + counterChanceOffset;
-
-        position.x = Mathf.Clamp(position.x, 0f, Mathf.Max(0f, Screen.width - size.x));
-        position.y = Mathf.Clamp(position.y, 0f, Mathf.Max(0f, Screen.height - size.y));
-        chanceRect.position = position;
+        if (!(chanceRect.parent is RectTransform parent)) return;
+        var canvas = counterChanceText.canvas.rootCanvas;
+        var camera = canvas.renderMode == RenderMode.ScreenSpaceOverlay ? null : canvas.worldCamera;
+        Vector2 min = RectTransformUtility.WorldToScreenPoint(camera, chanceRect.TransformPoint(chanceRect.rect.min));
+        Vector2 max = RectTransformUtility.WorldToScreenPoint(camera, chanceRect.TransformPoint(chanceRect.rect.max));
+        Vector2 size = max - min;
+        Vector2 corner = cursorPosition + counterChanceOffset;
+        if (corner.x + size.x > Screen.width)
+            corner.x = cursorPosition.x - Mathf.Abs(counterChanceOffset.x) - size.x;
+        corner.y -= size.y * chanceRect.pivot.y;
+        corner.x = Mathf.Clamp(corner.x, 0f, Mathf.Max(0f, Screen.width - size.x));
+        corner.y = Mathf.Clamp(corner.y, 0f, Mathf.Max(0f, Screen.height - size.y));
+        if (RectTransformUtility.ScreenPointToWorldPointInRectangle(parent, corner + size * chanceRect.pivot, camera, out var world))
+            chanceRect.position = world;
     }
 
     public void UpdateTooltipPosition(Vector3 position)
@@ -581,7 +603,7 @@ public class TooltipManager : MonoBehaviour
     {
         StringBuilder builder = new StringBuilder();
 
-        if (!string.IsNullOrEmpty(item.description))
+        if (item is not MaterialDefinitionSO && !string.IsNullOrEmpty(item.description))
             builder.Append(item.description);
 
         if (equipment != null)
@@ -604,7 +626,7 @@ public class TooltipManager : MonoBehaviour
         else if (item is MaterialDefinitionSO)
         {
             AppendSection(builder, "재료 성질");
-            AppendLine(builder, MaterialDescription(slot));
+            AppendLine(builder, MaterialDescription(slot, false));
         }
         else if (item is ConsumableDefinitionSO consumable)
         {
@@ -680,10 +702,11 @@ public class TooltipManager : MonoBehaviour
         AppendStat(builder, "지도 탐지 범위", stats.MapDetectionRange);
         AppendStat(builder, "골드 획득률 (%)", stats.GoldAcquisitionRateBonus);
         AppendStat(builder, "아이템 드롭률 (%)", stats.ItemDropRateBonus);
+        AppendStat(builder, "이동력", stats.Movement);
         AppendStat(builder, "처치 시 HP 회복", stats.KillHpRecovery);
         AppendStat(builder, "처치 시 지구력 회복", stats.KillStaminaRecovery);
         AppendStat(builder, "처치 시 정신력 회복", stats.KillMentalityRecovery);
-        AppendStat(builder, "스킬 시전 속도 (%)", stats.SkillActivationSpeedBonus);
+        AppendStat(builder, "공격·시전 속도 (%)", stats.SkillActivationSpeedBonus);
         AppendStat(builder, "개인 휴식 HP 회복 (%p)", stats.PersonalRestHpRecoveryBonus);
         AppendStat(builder, "개인 휴식 사기 회복 (%p)", stats.PersonalRestMoraleRecoveryBonus);
         AppendStat(builder, "원정대 휴식 HP 회복 (%p)", stats.PartyRestHpRecoveryBonus);
@@ -692,7 +715,7 @@ public class TooltipManager : MonoBehaviour
         AppendStat(builder, "최대 레벨업 상승치", stats.MaxLevelUpStatGainBonus);
     }
 
-    public static string MaterialDescription(InventorySlotData slot)
+    public static string MaterialDescription(InventorySlotData slot, bool includeCraftingDetails = true)
     {
         var definition = GameDataRegistry.Instance?.GetItem(slot.itemUid) as MaterialDefinitionSO;
         var material = MaterialInstanceData.FromSlot(slot, definition);
@@ -702,6 +725,11 @@ public class TooltipManager : MonoBehaviour
         {
             var data = GameDataRegistry.Instance.GetMaterialProperty(property.propertyId);
             int grade = Mathf.Clamp(Mathf.FloorToInt(Mathf.Log(Mathf.Max(1, property.strength), 2)), 0, 6);
+            if (!includeCraftingDetails)
+            {
+                text.Append($"\n{(data != null ? data.propertyName : property.propertyId.ToString())} ({(TraitGrade)grade})");
+                continue;
+            }
             bool tolerance = data != null && (data.alchemyEffect == AlchemyPropertyEffect.Tolerance || data.alchemyEffect == AlchemyPropertyEffect.Purification);
             int amount = tolerance ? AlchemyCrafting.ToleranceValue(GameDataRegistry.Instance.alchemyRecipes.Find(r => r != null && r.isFreeAlchemy), property.strength) : property.strength;
             text.Append($"\n{(data != null ? data.propertyName : property.propertyId.ToString())} ({(TraitGrade)grade}) · {amount}{(tolerance ? " 내성" : "")}");
@@ -754,7 +782,7 @@ public class TooltipManager : MonoBehaviour
                     : consumable.skillUid;
                 SkillDefinitionSO skill = GameDataRegistry.Instance.GetSkill(skillUid);
                 return skill != null
-                    ? $"스킬 습득: {skill.skillName}\n습득 조건: {skill.GetAcquisitionRequirementText()}"
+                    ? $"스킬 습득: {skill.skillName}\n{skill.description?.Trim()}\n습득 조건: {skill.GetAcquisitionRequirementText()}"
                     : "스킬 습득";
             }
 
@@ -915,7 +943,9 @@ public class TooltipManager : MonoBehaviour
 
     private void SetSkillTooltipMode()
     {
+        UpdateSkillRange(null, true, 1, true);
         activeTooltipObject = tooltipObject;
+        if (activeTooltipObject != null) activeTooltipObject.transform.SetAsLastSibling();
 
         if (simpleTooltipObject != null && simpleTooltipObject != tooltipObject)
             simpleTooltipObject.SetActive(false);
@@ -926,6 +956,7 @@ public class TooltipManager : MonoBehaviour
 
     private void SetTextTooltipMode()
     {
+        UpdateSkillRange(null, true, 1, true);
         activeTooltipObject = simpleTooltipObject != null
             ? simpleTooltipObject
             : tooltipObject;
@@ -935,6 +966,34 @@ public class TooltipManager : MonoBehaviour
 
         if (skillIcon != null)
             skillIcon.texture = null;
+    }
+
+    private void UpdateSkillRange(SkillDefinitionSO skill, bool anchorFront, int anchorLane, bool example)
+    {
+        if (skillRangePanel == null || tooltipObject == null)
+            return;
+
+        var root = tooltipObject.transform as RectTransform;
+        if (root == null) return;
+        if (skillTooltipBaseHeight < 0f) skillTooltipBaseHeight = root.rect.height;
+        bool visible = skill != null && !skill.isCounterSkill && skill.targetArea != SkillTargetArea.Single;
+        skillRangePanel.gameObject.SetActive(visible);
+        root.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical,
+            skillTooltipBaseHeight + (visible ? skillRangePanel.rect.height + 12f : 0f));
+        if (!visible) return;
+
+        if (skillRangeCaption != null)
+            skillRangeCaption.text = "바라보는 방향 ↑ · 금색 테두리: 지정 칸";
+        for (int i = 0; i < (skillRangeCells?.Length ?? 0); i++)
+        {
+            int column = i % 5;
+            int row = i / 5;
+            int previewCell = (5 - column) * FormationUtility.LaneCount + 2 - row;
+            if (skillRangeCells[i] != null)
+                skillRangeCells[i].enabled = skill.CoversBattleCell(13, previewCell, false, 12);
+            if (skillRangeAnchors != null && i < skillRangeAnchors.Length && skillRangeAnchors[i] != null)
+                skillRangeAnchors[i].SetActive(column == 2 && row == 1);
+        }
     }
 
     private string GetSkillTypeText(SkillDefinitionSO skill)
@@ -999,6 +1058,35 @@ public class TooltipManager : MonoBehaviour
 
         if (!string.IsNullOrWhiteSpace(skill.description))
             text.Append(skill.description.Trim());
+        if (skill.installedObject != null)
+        {
+            text.Append($"\n설치 범위: {skill.placementRange}칸 · 유지 개수: {skill.placementLimit}");
+            if (skill.installedObject.hidePlacement) text.Append("\n설치 위치는 적에게 숨겨지며, 적이 식별에 성공하면 드러납니다.");
+            return text.ToString();
+        }
+        if (!skill.isCounterSkill && skill.aimType == SkillAimType.Tile) text.Append("\n전장 안의 타일 지정 가능 · 빈 칸 포함");
+        if (!skill.isCounterSkill && (skill.affectedFactions & SkillTargetFaction.Ally) != 0) text.Append("\n범위 내 아군도 피격");
+        if (!skill.isCounterSkill && (!skill.allowSelfCounter || skill.allowedCounters == SkillCounterKinds.None)) text.Append("\n피격자 직접 대응 불가");
+        if (!skill.isCounterSkill && skill.allowedCounters != SkillCounterKinds.All && skill.allowedCounters != SkillCounterKinds.None)
+        {
+            var counters = new List<string>();
+            if ((skill.allowedCounters & SkillCounterKinds.Evade) != 0) counters.Add("회피");
+            if ((skill.allowedCounters & SkillCounterKinds.Parry) != 0) counters.Add("패링");
+            if ((skill.allowedCounters & SkillCounterKinds.Guard) != 0) counters.Add("방어");
+            if ((skill.allowedCounters & SkillCounterKinds.Break) != 0) counters.Add("파훼");
+            text.Append("\n허용 대응: " + string.Join(" · ", counters));
+        }
+        if (!skill.isCounterSkill && skill.targetArea != SkillTargetArea.Single)
+        {
+            bool wide = (skill.targetArea == SkillTargetArea.CustomRelative && skill.areaCells?.Count == 5 &&
+                 skill.areaCells.Contains(new Vector2Int(-2, 0)) && skill.areaCells.Contains(new Vector2Int(-1, 0)) &&
+                 skill.areaCells.Contains(Vector2Int.zero) && skill.areaCells.Contains(new Vector2Int(1, 0)) &&
+                 skill.areaCells.Contains(new Vector2Int(2, 0)));
+            text.Append(wide ? "\n범위: 대상과 좌우 2칸씩 · 최대 5칸" : "\n범위: 아래 범위도 참고");
+            text.Append("\n시전자가 지정 칸을 바라보는 방향 기준 · 전장 밖은 제외");
+        }
+        if (!skill.isCounterSkill && (!skill.allowAllyProtection || skill.deliveryType == SkillDeliveryType.Ground || skill.allowedCounters == SkillCounterKinds.None))
+            text.Append("\n다른 아군이 대신 보호할 수 없음");
 
         if (!skill.isCounterSkill)
         {
@@ -1009,7 +1097,9 @@ public class TooltipManager : MonoBehaviour
             float total = skill.GetTotalDamageMultiplier();
 
             if (total > 0f)
-                text.Append($"\n총 위력: {Mathf.RoundToInt(total * 100f)}%");
+                text.Append(skill.targetArea != SkillTargetArea.Single && !Mathf.Approximately(skill.secondaryTargetDamageMultiplier, 1f)
+                    ? $"\n지정 칸 총 위력: {Mathf.RoundToInt(total * 100f)}%"
+                    : $"\n총 위력: {Mathf.RoundToInt(total * 100f)}%");
         }
 
         if (skill.isCounterSkill)
@@ -1027,6 +1117,13 @@ public class TooltipManager : MonoBehaviour
                 string armorType = skill.type == SkillType.Magical ? "마법 방어도" : "물리 방어도";
                 text.Append($"성공 시 공격력의 {armorPercent}%만큼 {armorType} 획득");
             }
+        }
+
+        if (skill.actionCategory == SkillActionCategory.Displacement)
+        {
+            AppendSectionSeparator(text);
+            text.Append("위치변경 · 근접 공격 큐의 경합 해제");
+            if ((skill.aimFactions & SkillTargetFaction.Ally) != 0) text.Append("\n아군 공격 가능 · 기본 대응만 적용");
         }
 
         if (skill.attackEffects != null && skill.attackEffects.Count > 0)
@@ -1059,7 +1156,12 @@ public class TooltipManager : MonoBehaviour
                     ? status.statusName
                     : $"상태이상 {applyData.statusEffectId}";
 
-                if (applyData.statusEffectId == StatusEffectProcessor.PoisonStatusId)
+                if (status != null && status.effectType == StatusEffectType.Knockback)
+                {
+                    text.Append($"\n뒤쪽 빈 칸으로 1칸 밀치기 (기본 확률 {applyData.baseChance}%, 능력치·저항 보정)");
+                    text.Append("\n밀치기 성공 후 벽·전장 경계·장애물에 막히면 대상에게 흐트러짐 1중첩. 유닛과 충돌하면 양쪽에 1중첩 (면역 적용).");
+                }
+                else if (applyData.statusEffectId == StatusEffectProcessor.PoisonStatusId)
                     text.Append($"\n{statusName} 1 부여를 {applyData.stackAmount}회 시도 (매회 기본 확률 {applyData.baseChance}%, 능력치·저항 보정 후 12/(12+중독 수치) 적용)");
                 else
                     text.Append($"\n{statusName} {applyData.stackAmount}스택 적용 (기본 확률 {applyData.baseChance}%, 능력치·저항 보정)");

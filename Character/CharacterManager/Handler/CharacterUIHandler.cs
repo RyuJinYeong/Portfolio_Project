@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using System.Linq;
 using TMPro;
 using UnityEngine;
@@ -89,7 +89,7 @@ public class CharacterUIHandler : MonoBehaviour
             if (data == null || data.skill == null)
                 continue;
 
-            if (data.target != characterManager)
+            if (!data.Affects(characterManager))
                 continue;
 
             GameObject skillIconInstance = Instantiate(skillIconPrefab, skillQueuePanel.transform);
@@ -209,8 +209,7 @@ public class CharacterUIHandler : MonoBehaviour
                             if (TurnManager.Instance != null &&
                                 TurnManager.Instance.defenseCharacter == caster)
                             {
-                                caster.combatHandler.SetOrResetCounterSkill(
-                                    capturedIndex,
+                                UIManager.Instance.ChooseCounterPlacement(caster, capturedIndex,
                                     targeting.selectedSkill);
                                 targeting.StopTargeting();
                             }
@@ -257,7 +256,7 @@ public class CharacterUIHandler : MonoBehaviour
             .Where(entry =>
                 entry.data != null &&
                 entry.data.skill != null &&
-                entry.data.target == characterManager)
+                entry.data.Affects(characterManager))
             .ToList();
 
         if (targetedAttacks.Count == 0)
@@ -380,8 +379,7 @@ public class CharacterUIHandler : MonoBehaviour
                             if (TurnManager.Instance != null &&
                                 TurnManager.Instance.defenseCharacter == characterManager)
                             {
-                                characterManager.combatHandler.SetOrResetCounterSkill(
-                                    capturedCounterIndex,
+                                UIManager.Instance.ChooseCounterPlacement(characterManager, capturedCounterIndex,
                                     targeting.selectedSkill);
                                 targeting.StopTargeting();
                             }
@@ -670,8 +668,12 @@ public class CharacterUIHandler : MonoBehaviour
             return;
         }
 
+        var expedition = StatusEffectProcessor.GetExpeditionStatuses(characterManager.character).ToList();
+        var greed = expedition.Where(effect => QuestManager.Instance?.active?.greed != null &&
+            GameDataRegistry.Instance?.GetStatusEffect(effect.statusEffectId)?.greedChoiceStacks?.Any(value => value > 0) == true)
+            .GroupBy(effect => effect.statusEffectId).Select(group => group.First()).ToList();
         foreach (StatusEffectRuntimeData runtime in (characterManager.character.StatusEffects ?? new())
-            .Concat(StatusEffectProcessor.GetExpeditionStatuses(characterManager.character)))
+            .Concat(expedition))
         {
             if (runtime == null || runtime.stack <= 0)
                 continue;
@@ -681,6 +683,9 @@ public class CharacterUIHandler : MonoBehaviour
 
             if (definition == null)
                 continue;
+            if (definition.mapOnlyDisplay) continue;
+            bool greedGroup = greed.Any(effect => effect.statusEffectId == runtime.statusEffectId);
+            if (greedGroup && !ReferenceEquals(runtime, greed[0])) continue;
 
             GameObject iconInstance = Instantiate(
                 statusEffectIconPrefab,
@@ -699,14 +704,20 @@ public class CharacterUIHandler : MonoBehaviour
                 iconInstance.GetComponentInChildren<TextMeshProUGUI>(true);
 
             if (stackText != null)
-                stackText.text = runtime.stack.ToString();
+                stackText.text = (greedGroup ? greed.Count : runtime.stack).ToString();
 
             IconTooltipHandler tooltip =
                 iconInstance.GetComponent<IconTooltipHandler>();
 
             if (tooltip != null)
             {
-                tooltip.tooltipDescription = BuildStatusEffectTooltip(definition, runtime.stack);
+                tooltip.tooltipDescription = greedGroup
+                    ? "<b>탐욕 저주</b> · " + greed.Count + "종\n" + string.Join("\n", greed.Select(effect =>
+                    {
+                        var status = GameDataRegistry.Instance.GetStatusEffect(effect.statusEffectId);
+                        return $"{status.statusName} ({effect.stack}중첩) · {StatusEffectProcessor.ExpeditionEffectText(status, effect.stack)}";
+                    }))
+                    : BuildStatusEffectTooltip(definition, runtime.stack);
                 if (definition.effectType == StatusEffectType.Poison)
                 {
                     int poisonStack = StatusEffectProcessor.GetPoisonStack(characterManager.character);

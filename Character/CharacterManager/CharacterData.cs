@@ -324,6 +324,9 @@ public class CharacterSpecialStats
 
     public int StatusResistance; // 공용 상태이상 저항력
 
+    [Tooltip("지구력 1당 이동 칸 수. 기본 2에 이 증감치를 합산하며 최종값은 최소 1")]
+    public int Movement;
+
     [Header("스킬 특화 (%)")]
     public int BasicSpecialization;
     public int WeaponArtSpecialization;
@@ -369,6 +372,7 @@ public class CharacterSpecialStats
             DefenseSkillSuccessRateBonus =
                 a.DefenseSkillSuccessRateBonus + b.DefenseSkillSuccessRateBonus,
             StatusResistance = a.StatusResistance + b.StatusResistance,
+            Movement = a.Movement + b.Movement,
             BasicSpecialization = a.BasicSpecialization + b.BasicSpecialization,
             WeaponArtSpecialization = a.WeaponArtSpecialization + b.WeaponArtSpecialization,
             SwordsmanshipSpecialization = a.SwordsmanshipSpecialization + b.SwordsmanshipSpecialization,
@@ -407,6 +411,7 @@ public class CharacterSpecialStats
             CriticalDamageBonus = CriticalDamageBonus * multiplier,
             DefenseSkillSuccessRateBonus = DefenseSkillSuccessRateBonus * multiplier,
             StatusResistance = StatusResistance * multiplier,
+            Movement = Movement * multiplier,
             BasicSpecialization = BasicSpecialization * (Mathf.Max(0, shift) + 1),
             WeaponArtSpecialization = WeaponArtSpecialization * (Mathf.Max(0, shift) + 1),
             SwordsmanshipSpecialization = SwordsmanshipSpecialization * (Mathf.Max(0, shift) + 1),
@@ -443,6 +448,7 @@ public class CharacterSpecialStats
             CriticalDamageBonus = CriticalDamageBonus,
             DefenseSkillSuccessRateBonus = DefenseSkillSuccessRateBonus,
             StatusResistance = StatusResistance,
+            Movement = Movement,
             BasicSpecialization = BasicSpecialization,
             WeaponArtSpecialization = WeaponArtSpecialization,
             SwordsmanshipSpecialization = SwordsmanshipSpecialization,
@@ -1070,6 +1076,13 @@ public class CharacterData
         tempStats = FinalStats;
 
         FinalStats = CalcStat(tempStats);
+        var monsterRole = monsterRoleId > 0 ? GameDataRegistry.Instance?.GetMonsterRole(monsterRoleId) : null;
+        if (monsterRole != null && Type != CharacterType.Character)
+        {
+            FinalStats.MaxHp = Mathf.RoundToInt(FinalStats.MaxHp * Mathf.Max(1f, monsterRole.healthMultiplier));
+            FinalStats.PhysicalAttack = Mathf.RoundToInt(FinalStats.PhysicalAttack * Mathf.Max(1f, monsterRole.attackMultiplier));
+            FinalStats.MagicalAttack = Mathf.RoundToInt(FinalStats.MagicalAttack * Mathf.Max(1f, monsterRole.attackMultiplier));
+        }
         FinalStats.ClampNonNegative();
         FinalStats.MaxStamina = Mathf.Max(1, FinalStats.MaxStamina);
         FinalStats.MaxMentality = Mathf.Max(1, FinalStats.MaxMentality);
@@ -1081,9 +1094,15 @@ public class CharacterData
         ClampRuntimeResources();
     }
 
-    void UpdateFinalSpecialStats()
+    internal void UpdateFinalSpecialStats()
     {
         FinalSpecialStats = BaseSpecialStats + ModifiedSpecialStats;
+        FinalSpecialStats.Movement += 2;
+        if (StatusEffects != null)
+            foreach (var effect in StatusEffects)
+                if (effect != null && effect.stack > 0)
+                    FinalSpecialStats.Movement += (GameDataRegistry.Instance?.GetStatusEffect(effect.statusEffectId)?.movementPerStack ?? 0) * effect.stack;
+        FinalSpecialStats.Movement = Mathf.Max(1, FinalSpecialStats.Movement);
 
         if (FinalStats == null)
             return;

@@ -1,4 +1,4 @@
-using System.Linq;
+﻿using System.Linq;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -17,15 +17,35 @@ public static partial class TestSceneWorkshopEditor
         var materials=previewItems.OfType<MaterialDefinitionSO>().GroupBy(i=>i.materialCategory).Select(g=>g.First()).Take(6).ToArray();
         string[] names={"로웬","미라","카일","세라"};
         var uiSource=AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefab/UIManager_Canvas.prefab").GetComponent<UIManager>();
-        foreach(var panel in root.GetComponentsInChildren<Transform>(true).Where(t=>t.name=="Dialog_CounterPanel").ToArray())
+        foreach(var panel in root.GetComponentsInChildren<Transform>(true).Where(t=>t.name=="Dialog_CounterPanel" || t.name=="CounterQueuePanel").ToArray())
         {
             panel.gameObject.SetActive(true);
-            var frame=Object.Instantiate(uiSource.skillQueueFramePrefab,panel);frame.SetActive(true);Set(frame.GetComponentInChildren<TMP_Text>(true),"→ 로웬 · 대응 선택");
-            var skillPanel=frame.transform.Find("SkillPanel");
+            var frame=panel.name=="CounterQueuePanel" ? panel.gameObject : Object.Instantiate(uiSource.skillQueueFramePrefab,panel);
+            frame.SetActive(true);
+            var view=frame.transform;
+            Set(view.Find("Title").GetComponent<TMP_Text>(),"로웬 · 대응 예약");
+            Set(view.Find("Resources").GetComponent<TMP_Text>(),"잔여 지구력 3 · 정신력 5");
+            var attack=AssetDatabase.FindAssets("t:SkillDefinitionSO",new[]{"Assets/SO/Skills"}).Select(g=>AssetDatabase.LoadAssetAtPath<SkillDefinitionSO>(AssetDatabase.GUIDToAssetPath(g))).FirstOrDefault(s=>s.skillName=="얼음 세례") ?? skills.FirstOrDefault();
+            var defense=AssetDatabase.FindAssets("t:SkillDefinitionSO",new[]{"Assets/SO/Skills"}).Select(g=>AssetDatabase.LoadAssetAtPath<SkillDefinitionSO>(AssetDatabase.GUIDToAssetPath(g))).FirstOrDefault(s=>s.isCounterSkill && s.icon!=null);
+            for(int i=0;i<7;i++)
+            {
+                var icon=Object.Instantiate(uiSource.skillIconPrefab,view.Find("QueueScroll/Viewport/Content")).transform;
+                Set(icon.Find("Order").GetComponent<TMP_Text>(),(i+1)+" · "+attack?.skillName);
+                Set(icon.Find("Count").GetComponent<TMP_Text>(),"3명 · 3타");
+                icon.Find("Attack").GetComponent<RawImage>().texture=attack?.icon;
+                icon.Find("Counter").GetComponent<RawImage>().texture=defense?.icon;
+                icon.Find("Selected").gameObject.SetActive(i==0);
+            }
+            Set(view.Find("DetailTitle").GetComponent<TMP_Text>(),attack?.skillName+" · 3타 개별 판정");
+            view.Find("Counter").GetComponent<RawImage>().texture=defense?.icon;
+            Set(view.Find("CounterName").GetComponent<TMP_Text>(),defense?.skillName);
+            Set(view.Find("CounterCost").GetComponent<TMP_Text>(),"지구력 1 · 정신력 0 / 1회");
             for(int i=0;i<3;i++)
             {
-                var icon=Object.Instantiate(uiSource.skillIconPrefab,skillPanel);icon.SetActive(true);Set(icon.GetComponentInChildren<TMP_Text>(true),(i+1).ToString());
-                foreach(var image in icon.GetComponentsInChildren<RawImage>(true))if(skills.Length>0)image.texture=skills[i%skills.Length].icon;
+                var entry=Object.Instantiate(uiSource.counterTargetEntryPrefab,view.Find("Targets/Viewport/Content")).transform;
+                Set(entry.Find("Name").GetComponent<TMP_Text>(),names[i]);
+                Set(entry.Find("Chance").GetComponent<TMP_Text>(),"1타 · "+(78-i*5)+"%");
+                entry.Find("Portrait").GetComponent<RawImage>().texture=AssetDatabase.LoadAssetAtPath<Texture2D>("Assets/Assets/ClassicRPGUI2/UIElementsPNG/AvatarImage"+(i%2+1)+".png");
             }
         }
         var queue=root.GetComponentsInChildren<Transform>(true).FirstOrDefault(t=>t.name=="TurnQueuePortrait");
@@ -96,7 +116,7 @@ public static partial class TestSceneWorkshopEditor
         foreach(var recruit in root.GetComponentsInChildren<RecruitPanel>(true))
         {Set(recruit.currentGoldText,"1,250");Set(recruit.contractFeeText,"250");Set(recruit.sortiePayText,"25");Set(recruit.capacityText,"보유 단원 4 / 5");}
         foreach(var company in root.GetComponentsInChildren<CompanyManagementPanel>(true))
-        {if(company.companyNameInput!=null)company.companyNameInput.SetTextWithoutNotify("여명 용병단");string[] facilities={"창고","숙소","의뢰 수주 시설","고용 시설","파견 시설","보급품 주머니"};for(int i=0;i<company.facilityTexts.Length;i++)Set(company.facilityTexts[i],facilities[i%facilities.Length]+" · Lv.1\n강화 비용 500 G");}
+        {if(company.companyNameInput!=null)company.companyNameInput.SetTextWithoutNotify("여명 용병단");string[] facilities={"창고","숙소","의뢰 수주 시설","고용 시설","파견 시설","보급품 주머니","원정대 가방"};for(int i=0;i<company.facilityTexts.Length;i++)Set(company.facilityTexts[i],facilities[i%facilities.Length]+" · Lv.1\n강화 비용 500 G");}
         foreach(var dispatch in root.GetComponentsInChildren<DispatchPanel>(true))
         {if(dispatch.window!=null)dispatch.window.SetActive(true);for(int i=0;i<dispatch.missionTexts.Length;i++)Set(dispatch.missionTexts[i],new[]{"벌목","채광","약초 채집","사냥"}[i%4]+" · T1");for(int i=0;i<dispatch.characterTexts.Length;i++)Set(dispatch.characterTexts[i],names[i%4]+" · Lv.12\n전문성 "+(60+i*5));for(int i=0;i<dispatch.reportTexts.Length;i++)Set(dispatch.reportTexts[i],i==0?"벌목 · 수행 중":"약초 채집 · 귀환 가능");}
         foreach(var report in root.GetComponentsInChildren<ExpeditionReportPanel>(true)) if(report.window!=null)report.window.SetActive(true);

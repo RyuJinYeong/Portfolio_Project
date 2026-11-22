@@ -110,11 +110,9 @@ public static class TraitGenerationUtility
                         break;
 
                     TraitDefinitionSO trait = TakeWeightedRandomTrait(candidates, random);
-                    if (phase == 0)
-                        AddTrait(character, trait, data.traitGradeBonus);
-                    else
-                        TraitGradeUtility.AddTrait(character.Traits, trait,
-                            RollAdditionalTraitGrade(random, data.traitGradeBonus));
+                    AddTrait(character, trait, data.traitGradeBonus);
+                    if (character.Type == CharacterType.Character && IsElementalAptitude(trait.id))
+                        candidates.RemoveAll(other => IsElementalAptitude(other.id));
 
                     TraitRuntimeData acquired = character.Traits.Find(runtime =>
                         runtime != null && runtime.traitId == trait.id);
@@ -216,8 +214,12 @@ public static class TraitGenerationUtility
             TraitDefinitionSO trait = TakeWeightedRandomTrait(candidates, random);
 
             AddTrait(character, trait, gradeBonus);
+            if (character.Type == CharacterType.Character && IsElementalAptitude(trait.id))
+                candidates.RemoveAll(other => IsElementalAptitude(other.id));
         }
     }
+
+    internal static bool IsElementalAptitude(int id) => id == 1010 || id == 1011 || id == 1012;
 
     private static bool AddOneRandomTraitFromDefinitions(
         CharacterData character,
@@ -234,8 +236,7 @@ public static class TraitGenerationUtility
             return false;
 
         TraitDefinitionSO trait = TakeWeightedRandomTrait(candidates, random);
-        TraitGrade grade = RollAdditionalTraitGrade(random, gradeBonus);
-        TraitGradeUtility.AddTrait(character.Traits, trait, grade);
+        AddTrait(character, trait, gradeBonus);
         return true;
     }
 
@@ -267,36 +268,6 @@ public static class TraitGenerationUtility
         return fallback;
     }
 
-    private static TraitGrade RollAdditionalTraitGrade(
-        System.Random random,
-        int gradeBonus)
-    {
-        int roll = random.Next(0, 100);
-        TraitGrade grade;
-
-        if (roll < 28)
-            grade = TraitGrade.F;
-        else if (roll < 52)
-            grade = TraitGrade.E;
-        else if (roll < 72)
-            grade = TraitGrade.D;
-        else if (roll < 86)
-            grade = TraitGrade.C;
-        else if (roll < 94)
-            grade = TraitGrade.B;
-        else if (roll < 98)
-            grade = TraitGrade.A;
-        else
-            grade = TraitGrade.S;
-
-        int adjustedGrade = Mathf.Clamp(
-            (int)grade + Math.Max(0, gradeBonus),
-            (int)TraitGrade.F,
-            (int)TraitGrade.S);
-
-        return (TraitGrade)adjustedGrade;
-    }
-
     private static List<TraitDefinitionSO> GetUnownedTraits(
         CharacterData character,
         List<TraitDefinitionSO> definitions)
@@ -307,6 +278,8 @@ public static class TraitGenerationUtility
         {
             if (trait == null || character.HasCharacterTrait(trait.id) || result.Contains(trait))
                 continue;
+            if (character.Type == CharacterType.Character && IsElementalAptitude(trait.id) &&
+                character.Traits.Exists(t => t != null && IsElementalAptitude(t.traitId))) continue;
             if (character.Type != CharacterType.Character &&
                 (trait.specialFlags?.Contains(TraitSpecialFlag.Blacksmith) == true ||
                  trait.specialFlags?.Contains(TraitSpecialFlag.Alchemist) == true ||

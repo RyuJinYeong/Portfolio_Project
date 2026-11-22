@@ -32,7 +32,10 @@ public class GreedDungeonPanel : MonoBehaviour
         gameObject.SetActive(true);
         transform.SetAsLastSibling();
         titleText.text = "더 깊은 곳으로";
-        remainingText.text = GreedDungeon.Summary(runtime) + "\n한 명이라도 귀환을 선택하면 함께 귀환합니다.\n" + state.text;
+        remainingText.text = GreedDungeon.Summary(runtime) +
+            (runtime.greed.floor < GreedDungeon.FloorCount
+                ? $"\n선택 효과는 다음 층부터 귀환까지 적용 · 다음 층 실패 시 장비별 소실 확률 {GreedDungeon.LossChance(runtime.greed.floor + 1)}%" : "") +
+            "\n한 명이라도 귀환을 선택하면 함께 귀환합니다.\n" + state.text;
         for (int i = 0; i < choiceButtons.Length; i++)
         {
             bool visible = runtime.greed.floor < GreedDungeon.FloorCount && i < runtime.greed.choices.Count;
@@ -42,8 +45,7 @@ public class GreedDungeonPanel : MonoBehaviour
             if (!visible) continue;
             choiceTitles[i].text = GreedDungeon.ChoiceTitle(runtime.greed.choices[i]);
             choiceFlags[i].sprite = strengthFlags[Mathf.Clamp(runtime.greed.choices[i].strength, 1, 3) - 1];
-            choiceDescriptions[i].text = GreedDungeon.ChoiceText(runtime, runtime.greed.choices[i]) +
-                $"\n\n다음 층부터 귀환까지 적용\n다음 층 실패 소실률 {GreedDungeon.LossChance(runtime.greed.floor + 1)}%";
+            choiceDescriptions[i].text = GreedDungeon.ChoiceText(runtime, runtime.greed.choices[i]);
         }
         actionText.text = "전리품을 가지고 귀환";
         actionButton.interactable = decision.winner == null;
@@ -53,6 +55,12 @@ public class GreedDungeonPanel : MonoBehaviour
     {
         var runtime = QuestManager.Instance?.active;
         if (runtime?.greed == null || MultiplayerSession.Instance?.InExpedition == true) return;
+        if (!runtime.greed.settled && QuestManager.Instance.GetCurrentRouteNode()?.type == QuestRouteNodeType.GreedChest)
+        {
+            gameObject.SetActive(false);
+            UIManager.Instance.OpenQuestEncounter();
+            return;
+        }
         UIManager.Instance.questNodeMapPanel?.Close();
         gameObject.SetActive(true);
         foreach (var voters in choiceVoters) voters.gameObject.SetActive(false);
@@ -64,7 +72,10 @@ public class GreedDungeonPanel : MonoBehaviour
         bool saved = PlayerManager.Instance.SaveGreedProgress();
         titleText.text = runtime.greed.settled ? "탐욕던전 귀환" : gate ? "더 깊은 곳으로" :
             node?.type == QuestRouteNodeType.GreedChest ? "탐욕의 보물상자" : "전투 전리품";
-        remainingText.text = GreedDungeon.Summary(runtime) + (saved ? "" : "\n저장 실패 · 버튼을 눌러 다시 시도하세요.");
+        remainingText.text = GreedDungeon.Summary(runtime) +
+            (gate && runtime.greed.floor < GreedDungeon.FloorCount
+                ? $"\n선택 효과는 다음 층부터 귀환까지 적용 · 다음 층 실패 시 장비별 소실 확률 {GreedDungeon.LossChance(runtime.greed.floor + 1)}%" : "") +
+            (saved ? "" : "\n저장 실패 · 버튼을 눌러 다시 시도하세요.");
         for (int i = 0; i < choiceButtons.Length; i++)
         {
             bool visible = gate && runtime.greed.floor < GreedDungeon.FloorCount && i < runtime.greed.choices.Count;
@@ -73,8 +84,7 @@ public class GreedDungeonPanel : MonoBehaviour
             if (!visible) continue;
             choiceTitles[i].text = GreedDungeon.ChoiceTitle(runtime.greed.choices[i]);
             choiceFlags[i].sprite = strengthFlags[Mathf.Clamp(runtime.greed.choices[i].strength, 1, 3) - 1];
-            choiceDescriptions[i].text = GreedDungeon.ChoiceText(runtime, runtime.greed.choices[i]) +
-                $"\n\n다음 층부터 귀환까지 적용\n다음 층 실패 소실률 {GreedDungeon.LossChance(runtime.greed.floor + 1)}%";
+            choiceDescriptions[i].text = GreedDungeon.ChoiceText(runtime, runtime.greed.choices[i]);
         }
         actionText.text = runtime.greed.settled || gate ? "전리품을 가지고 귀환" :
             runtime.greed.pendingLoot.Count > 0 ? "전리품 확인" : "상자 열기";
@@ -101,7 +111,7 @@ public class GreedDungeonPanel : MonoBehaviour
         UIManager.Instance.OpenQuestNodeMap();
     }
 
-    private void Act()
+    internal void Act()
     {
         if (MultiplayerSession.Instance?.InExpedition == true)
         {
@@ -124,13 +134,24 @@ public class GreedDungeonPanel : MonoBehaviour
             UIManager.Instance.OpenQuestNodeMap();
             return;
         }
-        foreach (var equipment in runtime.greed.lootEquipment) EquipmentInstanceRepository.AddRuntime(equipment);
+        foreach (var slot in runtime.greed.pendingLoot)
+        {
+            var equipment = runtime.greed.lootEquipment.Find(e => e.instanceId == slot.equipmentInstanceId);
+            if (equipment != null) EquipmentInstanceRepository.AddRuntime(equipment);
+        }
         if (UIManager.Instance.OpenBattleLoot(runtime.greed.pendingLoot, () =>
         {
             runtime.greed.pendingLoot.Clear();
-            QuestManager.Instance.CompleteCurrentRouteNode();
-            PlayerManager.Instance.SavePlayerDataToPlayFab();
             UIManager.Instance.OpenQuestNodeMap();
-        })) gameObject.SetActive(false);
+        }))
+        {
+            gameObject.SetActive(false);
+            if (node.type == QuestRouteNodeType.GreedChest)
+            {
+                UIManager.Instance.questNodeMapPanel.Close();
+                UIManager.Instance.SetExpeditionButtonState(false, false);
+                StageManager.Instance?.ActivateEncounterPresentation(QuestManager.Instance.GetOrAssignCurrentEncounter());
+            }
+        }
     }
 }

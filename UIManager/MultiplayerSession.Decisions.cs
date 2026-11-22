@@ -118,7 +118,7 @@ public partial class MultiplayerSession
                 options.Add(new SharedOption { id = i.ToString(), disabled = !available,
                     label = choice.text + (choice.abilityCheck?.enabled == true ?
                         $" [{QuestEncounterResolver.GetCheckStatName(choice.abilityCheck.stat)} 판정]" : "") +
-                        (string.IsNullOrEmpty(supplyText) ? "" : $"\n{supplyText}") });
+                        (string.IsNullOrEmpty(supplyText) ? "" : $" · {supplyText}") });
             }
         }
         if (options.Count == 0) options.Add(new SharedOption { id = "continue", label = "계속" });

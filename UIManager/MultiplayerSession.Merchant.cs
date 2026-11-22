@@ -7,6 +7,17 @@ using UnityEngine;
 public partial class MultiplayerSession
 {
     internal bool ApplyingMerchantItem { get; private set; }
+    internal string ApplyingInventoryOwner { get; private set; }
+
+    internal int GetExpeditionBagCapacity(string owner)
+    {
+        var state = IsHost ? serverExpedition ?? Expedition : Expedition;
+        if (owner != null && state?.bagCapacities?.TryGetValue(owner, out int capacity) == true)
+            return Mathf.Max(1, capacity);
+        return owner == LocalProfileId
+            ? PlayerManager.Instance.GetCurrentPlayerData().ExpeditionBagCapacity
+            : Mathf.Max(1, state?.bagCapacity ?? SharedInventoryUtility.ExpeditionStorageCapacity);
+    }
 
     internal void RequestMerchantTrade(bool buying, int index, int quantity)
     {
@@ -62,7 +73,8 @@ public partial class MultiplayerSession
     internal void RequestMerchantItem(string action, CharacterManager target, List<InventorySlotData> storage,
         InventorySlotData slot, int argument = 1)
     {
-        if (slot == null || !Connected || !InExpedition || Expedition?.phase != ExpeditionPhase.Map || Expedition.friendly != null ||
+        if (slot == null || !Connected || !InExpedition || Expedition == null ||
+            (Expedition.phase != ExpeditionPhase.Map && Expedition.phase != ExpeditionPhase.Encounter) || Expedition.friendly != null ||
             !ReferenceEquals(storage, PlayerManager.Instance.GetCurrentPlayerData().expeditionStorage) ||
             (!string.IsNullOrEmpty(slot?.ownerId) && slot.ownerId != LocalProfileId)) return;
         if (target != null && !Expedition.party.Any(p => p.ownerId == LocalProfileId && p.character.id == target.character.ID)) return;
@@ -71,25 +83,25 @@ public partial class MultiplayerSession
         networkManager.ClientManager.Broadcast(new ExpeditionCommand
         {
             expeditionId = Expedition.id, revision = Expedition.revision, action = "merchantItem",
-            nodeId = Expedition.runtime.currentRouteNodeId, value = $"{action}:{index}:{argument}", characterId = target?.character?.ID
+            nodeId = Expedition.runtime.currentRouteNodeId, value = $"{action}:{index}:{argument}:{slot.itemUid}:{slot.equipmentInstanceId}", characterId = target?.character?.ID
         });
     }
 
     private void HandleMerchantItemCommand(string owner, ExpeditionCommand command)
     {
         var state = serverExpedition;
-        if (state.phase != ExpeditionPhase.Map || state.friendly != null || state.revision != command.revision ||
+        if ((state.phase != ExpeditionPhase.Map && state.phase != ExpeditionPhase.Encounter) || state.friendly != null || state.revision != command.revision ||
             state.runtime.currentRouteNodeId != command.nodeId || !state.players.Any(p => p.ownerId == owner)) return;
         var parts = command.value?.Split(':');
-        if (parts?.Length != 3 || !int.TryParse(parts[1], out int index) || !int.TryParse(parts[2], out int argument) || argument < 1 || argument > 2) return;
+        if (parts?.Length != 5 || !int.TryParse(parts[3], out int expectedUid) || !int.TryParse(parts[1], out int index) || !int.TryParse(parts[2], out int argument) || argument < 1 || argument > 2) return;
         string action = parts[0];
         var member = state.party.Find(p => p.ownerId == owner && p.character.id == command.characterId);
-        var manager = member == null ? null : FindBattleCharacter(command.characterId);
+        var manager = member == null ? null : FindBattleCharacter(command.characterId) ?? CharacterPoolManager.Instance?.Get(command.characterId);
         if ((action != "discard" || member != null) && manager == null) return;
         var slot = action == "unequip" && manager != null ?
             SharedInventoryUtility.GetEquippedSlot(manager.character.EquipmentSlots, (EquipmentType)index, argument) :
             (index >= 0 && index < state.inventory.Count ? state.inventory[index] : null);
-        if (slot == null) return;
+        if (slot == null || slot.itemUid != expectedUid || (slot.equipmentInstanceId ?? "") != parts[4]) return;
         string slotOwner = action == "unequip" ? state.merchantEquipmentOwners.GetValueOrDefault(slot.equipmentInstanceId ?? "") : slot.ownerId;
         if (slotOwner != owner)
         {
@@ -113,6 +125,7 @@ public partial class MultiplayerSession
         PlayerManager.Instance.GetCurrentPlayerData().expeditionStorage = state.inventory;
         bool changed;
         ApplyingMerchantItem = true;
+        ApplyingInventoryOwner = owner;
         try
         {
             changed = action switch
@@ -125,7 +138,7 @@ public partial class MultiplayerSession
                 _ => false
             };
         }
-        finally { ApplyingMerchantItem = false; }
+        finally { ApplyingMerchantItem = false; ApplyingInventoryOwner = null; }
         if (!changed) return;
         foreach (var item in state.inventory.ToArray())
             if (string.IsNullOrEmpty(item.ownerId))
@@ -156,8 +169,8 @@ public partial class MultiplayerSession
             var equipment = EquipmentInstanceRepository.Get(item.equipmentInstanceId);
             if (equipment != null && !state.equipment.Any(e => e.instanceId == equipment.instanceId)) state.equipment.Add(equipment);
         }
-        bool capacityExceeded = state.inventory.Count(item => item != null && item.count > 0) >
-            SharedInventoryUtility.ExpeditionStorageCapacity - 1;
+        bool capacityExceeded = state.inventory.Count(item => item != null && item.count > 0 &&
+            (string.IsNullOrEmpty(item.ownerId) || item.ownerId == owner)) > GetExpeditionBagCapacity(owner) - 1;
         if (capacityExceeded || !PlayerManager.Instance.SaveSharedCheckpoint(state))
         {
             state.inventory = inventoryBefore;
@@ -172,6 +185,18 @@ public partial class MultiplayerSession
                 manager.GetComponent<CharacterCustomization>()?.UpdateEquipmentAppearance(manager.character);
             }
             state.text = capacityExceeded ? "돌려받을 장비를 보관할 인벤토리 공간이 부족합니다." : "물품 사용을 저장하지 못해 복원했습니다.";
+        }
+        else if (action == "use" && slot.IsMonsterEssence() && characterBefore != null)
+        {
+            var acquired = manager.character.Traits?.FirstOrDefault(t => t != null &&
+                t.point > (characterBefore.traits?.Find(previous => previous.id == t.traitId)?.point ?? 0));
+            if (acquired != null)
+            {
+                state.acquiredTraitRevision = state.revision + 1;
+                state.acquiredTraitOwner = owner;
+                state.acquiredTraitId = acquired.traitId;
+                state.acquiredTraitGrade = TraitGradeUtility.GetGrade(acquired.point, GameDataRegistry.Instance.GetTrait(acquired.traitId));
+            }
         }
         PlayerManager.Instance.GetCurrentPlayerData().expeditionStorage = state.inventory;
         if (manager != null) manager.UpdateCharacterUI();

@@ -93,7 +93,8 @@ public static class LevelGrowthUtility
             LevelUpStatChoice selected = PickAutomaticChoice(choices, weights, random);
 
             if (selected != null)
-                AddStat(character.OriginBaseStats, selected.stat, selected.amount);
+                AddStat(character.OriginBaseStats, selected.stat, selected.amount +
+                    (character.monsterRoleId > 0 && character.Type != CharacterType.Character && level % 3 == 0 ? 1 : 0));
         }
 
         character.BaseStats = character.OriginBaseStats.Copy();

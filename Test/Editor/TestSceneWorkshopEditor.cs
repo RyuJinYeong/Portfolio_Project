@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Linq;
 using System.Collections.Generic;
@@ -12,35 +12,13 @@ using UnityEditor.SceneManagement;
 using UnityEngine.SceneManagement;
 using Object = UnityEngine.Object;
 
-[InitializeOnLoad]
 public static partial class TestSceneWorkshopEditor
 {
     const string ScenePath = "Assets/Scenes/TestScene.unity";
     const string UiPath = "Assets/Prefab/Test/TestSceneControls.prefab";
     const string Work = "Logs/TestSceneWorkshop/";
-    const string SourcePath = "Assets/Scripts/Test/Editor/TestSceneWorkshopEditor.cs";
     static TMP_FontAsset font;
     static Sprite frame;
-    static double next;
-    static DateTime stamp;
-
-    static TestSceneWorkshopEditor()
-    {
-        stamp = File.GetLastWriteTimeUtc(SourcePath);
-        EditorApplication.update += Tick;
-    }
-
-    static void Tick()
-    {
-        if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling || EditorApplication.isUpdating || EditorApplication.timeSinceStartup < next) return;
-        next = EditorApplication.timeSinceStartup + 2;
-        if (!File.Exists(Work + "request.txt")) return;
-        if (stamp != File.GetLastWriteTimeUtc(SourcePath)) { AssetDatabase.Refresh(); return; }
-        string request = File.ReadAllText(Work + "request.txt").Trim();
-        File.Delete(Work + "request.txt");
-        try { if (request == "build") Build(); else if (request == "validate") Validate(); else if (request == "ui-update") UpdateUI(); }
-        catch (Exception e) { File.WriteAllText(Work + "error.txt", e.ToString()); Debug.LogException(e); }
-    }
 
     [MenuItem("Tools/LL/Test Scene/Open Workshop")]
     public static void Open()
@@ -168,6 +146,168 @@ public static partial class TestSceneWorkshopEditor
             if (previous.IsValid() && previous.isLoaded) SceneManager.SetActiveScene(previous);
         }
         UpdateUI();
+        UpdatePlayerSkills();
+    }
+
+    [MenuItem("Tools/LL/Test Scene/Refresh Player Skill Previews")]
+    public static void UpdatePlayerSkills()
+    {
+        if (EditorApplication.isPlayingOrWillChangePlaymode) return;
+        var existing = SceneManager.GetSceneByPath(ScenePath);
+        if (existing.IsValid() && existing.isDirty) throw new InvalidOperationException("TestScene을 먼저 저장하세요.");
+        var previous = SceneManager.GetActiveScene();
+        var scene = existing.IsValid() ? existing : EditorSceneManager.OpenScene(ScenePath, OpenSceneMode.Additive);
+        SceneManager.SetActiveScene(scene);
+        try
+        {
+            var manager = scene.GetRootGameObjects().SelectMany(r => r.GetComponentsInChildren<TestSceneManager>(true)).Single();
+            foreach (var old in manager.models.Where(m => m.playerSkills).ToArray())
+            { Object.DestroyImmediate(old.instance); manager.models.Remove(old); }
+            var weapons = AssetDatabase.FindAssets("t:WeaponDefinitionSO", new[] { "Assets/SO/Equipment" })
+                .Select(g => AssetDatabase.LoadAssetAtPath<WeaponDefinitionSO>(AssetDatabase.GUIDToAssetPath(g))).OrderBy(w => w.uid).ToArray();
+            var registry = scene.GetRootGameObjects().Select(r => r.GetComponent<GameDataRegistry>()).FirstOrDefault(r => r != null);
+            if (registry == null) registry = new GameObject("Preview Equipment Catalog").AddComponent<GameDataRegistry>();
+            registry.items = weapons.Cast<ItemDefinitionSO>().ToList();
+            var player = (GameObject)PrefabUtility.InstantiatePrefab(AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefab/Character/P09_Human_Variant_Male.prefab"), scene);
+            PrefabUtility.UnpackPrefabInstance(player, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
+            player.name = "Player Skill Preview";
+            player.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+            foreach (var canvas in player.GetComponentsInChildren<Canvas>(true)) Object.DestroyImmediate(canvas.gameObject);
+            var owner = player.GetComponent<CharacterManager>(); owner.characterUIHandler = null; owner.enabled = false;
+            var customization = player.GetComponent<CharacterCustomization>();
+            customization.twoHandedWeapons = customization.twoHandedRoot.Cast<Transform>().Select(t => t.gameObject).ToArray();
+            foreach (var collider in player.GetComponentsInChildren<Collider>(true)) collider.enabled = false;
+            foreach (var constraint in player.GetComponent<CharacterCustomization>().weaponRoot.GetComponentsInChildren<UnityEngine.Animations.ParentConstraint>(true))
+            {
+                int hand = -1;
+                for (int i = 0; i < constraint.sourceCount; i++)
+                {
+                    var source = constraint.GetSource(i).sourceTransform;
+                    if (source != null && source.name.EndsWith("_Hand_R")) { hand = i; break; }
+                    if (source != null && source.name.EndsWith("_Hand_L")) hand = i;
+                }
+                if (hand < 0) continue;
+                for (int i = 0; i < constraint.sourceCount; i++)
+                {
+                    var source = constraint.GetSource(i);
+                    source.weight = i == hand ? 1f : 0f;
+                    constraint.SetSource(i, source);
+                }
+                constraint.weight = 1f;
+                constraint.constraintActive = true;
+            }
+            var presentation = player.GetComponent<BattlePresentationHandler>() ?? player.AddComponent<BattlePresentationHandler>();
+            var model = new TestSceneManager.Model { label = "플레이어 스킬", playerSkills = true, instance = player,
+                animator = player.GetComponentInChildren<Animator>(true), presentation = presentation };
+            var skills = AssetDatabase.FindAssets("t:SkillDefinitionSO", new[] { "Assets/SO/Skills" })
+                .Select(g => AssetDatabase.LoadAssetAtPath<SkillDefinitionSO>(AssetDatabase.GUIDToAssetPath(g)))
+                .Where(s => !s.monsterOnly && !s.isCounterSkill && s.composer?.AnimationClip != null).OrderBy(s => s.discipline).ThenBy(s => s.uid);
+            foreach (var skill in skills)
+            {
+                var r = skill.equipmentRequirement ?? new SkillEquipmentRequirementData();
+                bool empty = skill.discipline == SkillDiscipline.MartialArt || r.requireMainHandEmpty;
+                var sub = r.allowedSubWeaponTypes.Count > 0 ? weapons.FirstOrDefault(w => r.allowedSubWeaponTypes.Contains(w.weaponType)) :
+                    r.requireShield ? weapons.FirstOrDefault(w => w.weaponType == WeaponType.Shield) : null;
+                foreach (bool twoHand in skill.twoHandComposer != null ? new[] { false, true } : new[] { r.requireTwoHandedMainWeapon || skill.discipline == SkillDiscipline.Archery })
+                {
+                    if (twoHand && empty || r.requireTwoHandedMainWeapon && !twoHand) continue;
+                    var weapon = empty ? null : weapons.Where(w =>
+                        w.weaponTags.Contains(WeaponTag.TwoHanded) == twoHand &&
+                        (skill.discipline == SkillDiscipline.Magic || w.weaponType != WeaponType.Staff && w.weaponType != WeaponType.Book && w.weaponType != WeaponType.Orb) &&
+                        (skill.discipline == SkillDiscipline.Archery || w.weaponType != WeaponType.Bow) &&
+                        (skill.discipline == SkillDiscipline.ShieldArt || w.weaponType != WeaponType.Shield) &&
+                        (!r.requireMainWeaponAttribute || w.attributes.Contains(r.mainWeaponAttribute)) &&
+                        !r.excludedMainWeaponTypes.Contains(w.weaponType) &&
+                        (r.allowedMainWeaponTypes.Count == 0 || r.allowedMainWeaponTypes.Contains(w.weaponType)) &&
+                        (r.allowedAnyWeaponTypes.Count == 0 || r.allowedAnyWeaponTypes.Contains(w.weaponType) || sub != null && r.allowedAnyWeaponTypes.Contains(sub.weaponType)) &&
+                        (r.HasAnyRequirement() || skill.damageComponents.Where(c => c.damageType == SkillType.Physical &&
+                            (c.attribute == SkillAttribute.Slash || c.attribute == SkillAttribute.Pierce || c.attribute == SkillAttribute.Smash))
+                            .All(c => w.attributes.Contains(c.attribute))))
+                        .OrderBy(w => skill.discipline == SkillDiscipline.Magic ? w.weaponType == WeaponType.Staff ? 0 : 1 :
+                            w.weaponType == WeaponType.LongSword || w.weaponType == WeaponType.Greatsword ? 0 : 1).ThenBy(w => w.uid).FirstOrDefault();
+                    if (!empty && weapon == null) continue;
+                    bool offHand = sub != null && (skill.discipline == SkillDiscipline.ShieldArt || skill.discipline == SkillDiscipline.DaggerArt || r.requireShield);
+                    var composer = (twoHand ? skill.twoHandComposer : offHand ? skill.offHandComposer : skill.oneHandComposer) ?? skill.composer;
+                    if (composer?.AnimationClip == null) continue;
+                    model.motions.Add(new TestSceneManager.Motion { skill = skill, composer = composer, clip = composer.AnimationClip,
+                        weapon = weapon, subWeapon = sub, label = $"{skill.skillName} · {(weapon == null ? "맨손" : weapon.itemName)}" });
+                    if (skill.followUpComposers != null)
+                    {
+                        foreach (var followUp in skill.followUpComposers.Where(c => c != null && c != composer && c.AnimationClip != null && c.Tracks != null &&
+                            c.Tracks.Any(t => t?.ActionBlocks != null && t.ActionBlocks.Any(b => b != null && !b.IsDisabled &&
+                                (b.Action is ActionBlock_BattleProjectileVfx || b.Action?.CustomName == "Melee Impact")))).Distinct())
+                            model.motions.Add(new TestSceneManager.Motion { skill = skill, composer = followUp, clip = followUp.AnimationClip,
+                                weapon = weapon, subWeapon = sub, label = $"{skill.skillName} · 타격 모션 · {followUp.name}" });
+                    }
+                }
+            }
+            if (model.motions.Count == 0) throw new Exception("No player skills found");
+            model.animator.enabled = false; player.SetActive(false);
+            manager.models.Insert(0, model); manager.modelIndex = 0; manager.motionIndex = 0;
+            if (manager.targetPresentation == null)
+            {
+                var rat = AssetDatabase.FindAssets("t:MonsterBaseSO", new[] { "Assets/SO/Monster/WereRat" })
+                    .Select(g => AssetDatabase.LoadAssetAtPath<MonsterBaseSO>(AssetDatabase.GUIDToAssetPath(g))).First();
+                var victim = (GameObject)PrefabUtility.InstantiatePrefab(rat.modelPrefab, scene);
+                victim.name = "Ratman Hit Target"; victim.transform.SetParent(manager.target, false);
+                victim.transform.localRotation = Quaternion.Euler(0, 180, 0);
+                foreach (var collider in victim.GetComponentsInChildren<Collider>(true)) collider.enabled = false;
+                manager.targetPresentation = victim.GetComponent<BattlePresentationHandler>() ?? victim.AddComponent<BattlePresentationHandler>();
+            }
+            foreach (var collider in manager.targetPresentation.GetComponentsInChildren<Collider>(true)) Object.DestroyImmediate(collider);
+            manager.capsuleTarget = manager.target.Find("Target - distance adjustable")?.gameObject;
+            var controls = PrefabUtility.LoadPrefabContents(UiPath);
+            try
+            {
+                var a = controls.transform.Find("Sidebar/AnimationControls");
+                foreach (var pair in new[] { ("PreviousModel", "이전 모델"), ("NextModel", "다음 모델"), ("PreviousMotion", "이전 모션/스킬"), ("NextMotion", "다음 모션/스킬"), ("Sequence", "모션 순차 OFF"), ("Effect", "접촉 표시 ON") })
+                    a.Find(pair.Item1).GetComponentInChildren<TMP_Text>(true).text = pair.Item2;
+                var label = a.Find("MotionLabel"); label.gameObject.SetActive(false);
+                if (a.Find("MotionDropdown") == null)
+                {
+                    var dropdown = TMP_DefaultControls.CreateDropdown(new TMP_DefaultControls.Resources());
+                    dropdown.name = "MotionDropdown"; dropdown.transform.SetParent(a, false);
+                    var rect = dropdown.GetComponent<RectTransform>(); rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0, 1);
+                    rect.anchoredPosition = new Vector2(22, -112); rect.sizeDelta = new Vector2(382, 40);
+                    foreach (var text in dropdown.GetComponentsInChildren<TMP_Text>(true))
+                    { text.font = manager.motionLabel.font; text.fontSize = 19; text.color = new Color(.94f,.9f,.81f); }
+                    dropdown.GetComponent<Image>().color = new Color(.23f,.22f,.2f);
+                    dropdown.transform.Find("Template").GetComponent<Image>().color = new Color(.18f,.18f,.18f);
+                    dropdown.transform.Find("Template").GetComponent<RectTransform>().sizeDelta = new Vector2(0, 330);
+                }
+                var picker = a.Find("MotionDropdown").GetComponent<TMP_Dropdown>();
+                picker.ClearOptions(); picker.AddOptions(model.motions.Select(m => m.label).ToList());
+                foreach (var image in picker.template.GetComponentsInChildren<Image>(true))
+                    image.color = image.name.Contains("Checkmark") || image.name == "Handle" ? new Color(.7f,.6f,.4f) : new Color(.18f,.18f,.18f);
+                var item = picker.template.Find("Viewport/Content/Item").GetComponent<RectTransform>();
+                item.sizeDelta = new Vector2(item.sizeDelta.x, 32);
+                foreach (var text in picker.GetComponentsInChildren<TMP_Text>(true))
+                { text.textWrappingMode = TextWrappingModes.NoWrap; text.overflowMode = TextOverflowModes.Ellipsis; }
+                picker.GetComponentInChildren<ScrollRect>(true).scrollSensitivity = 25;
+                picker.transform.Find("Arrow").GetComponent<Image>().sprite = AssetDatabase.GetBuiltinExtraResource<Sprite>("UI/Skin/DropdownArrow.psd");
+                picker.transform.Find("Template/Viewport/Content/Item/Item Checkmark").GetComponent<Image>().sprite = AssetDatabase.GetBuiltinExtraResource<Sprite>("UI/Skin/Checkmark.psd");
+                PrefabUtility.SaveAsPrefabAsset(controls, UiPath);
+            }
+            finally { PrefabUtility.UnloadPrefabContents(controls); }
+            manager.motionDropdown = manager.animationControls.transform.Find("MotionDropdown").GetComponent<TMP_Dropdown>();
+            manager.motionDropdown.onValueChanged.RemoveAllListeners();
+            while (manager.motionDropdown.onValueChanged.GetPersistentEventCount() > 0) UnityEventTools.RemovePersistentListener(manager.motionDropdown.onValueChanged, 0);
+            UnityEventTools.AddPersistentListener(manager.motionDropdown.onValueChanged, manager.SelectMotionAt);
+            manager.motionDropdown.ClearOptions(); manager.motionDropdown.AddOptions(model.motions.Select(m => m.label).ToList());
+            PrefabUtility.RecordPrefabInstancePropertyModifications(manager.motionDropdown);
+            EditorUtility.SetDirty(manager.motionDropdown);
+            foreach (var m in manager.models) m.instance.SetActive(m.playerSkills);
+            manager.capsuleTarget?.SetActive(false);
+            manager.targetPresentation.gameObject.SetActive(true);
+            EditorSceneManager.MarkSceneDirty(scene); EditorSceneManager.SaveScene(scene);
+            AssetDatabase.SaveAssets();
+            File.WriteAllText(Work + "player-skills.txt", $"Player motions: {model.motions.Count}; skills: {model.motions.Select(m => m.skill.uid).Distinct().Count()}; existing monster motions: {manager.models.Where(m => !m.playerSkills).Sum(m => m.motions.Count)}; UI examples: {manager.panels.Count}");
+        }
+        finally
+        {
+            if (!existing.IsValid()) EditorSceneManager.CloseScene(scene, true);
+            if (previous.IsValid() && previous.isLoaded) SceneManager.SetActiveScene(previous);
+        }
     }
 
     static RectTransform Rect(string name, Transform parent, float x, float y, float w, float h)
@@ -270,7 +410,7 @@ public static partial class TestSceneWorkshopEditor
         try
         {
             var manager = scene.GetRootGameObjects().SelectMany(r => r.GetComponentsInChildren<TestSceneManager>(true)).Single();
-            if (manager.models.Count != 5 || manager.models.Sum(m => m.motions.Count) != 36 || manager.models.Sum(m => m.motions.Count(c => c.skill != null)) != 15) throw new Exception("Wrong model/clip/skill count");
+            if (manager.models.Count(m => !m.playerSkills) != 5 || manager.models.Where(m => !m.playerSkills).Sum(m => m.motions.Count) != 36) throw new Exception("Wrong model/clip/skill count");
             typeof(TestSceneManager).GetMethod("Start", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(manager, null);
             manager.Seek(0.5f); manager.Step(1); manager.MarkContact(); manager.SetSpeed(0.25f); manager.SetDistance(2.5f);
             manager.NextMotion(1); manager.NextModel(1); manager.SetMode(true); manager.SelectPanel(1); manager.SetMode(false);
@@ -292,7 +432,7 @@ public static partial class TestSceneWorkshopEditor
                 if (button.onClick.GetPersistentEventCount() != 1 || button.onClick.GetPersistentTarget(0) != manager) throw new Exception("Unwired button: " + button.name);
             ValidateCatalog(manager);
             if(File.Exists(Work+"error.txt")) File.Delete(Work+"error.txt");
-            File.WriteAllText(Work + "validation.txt", "5 models / 36 attacks / 15 skill links / 180 sampled poses / " + manager.panels.Count + " UI previews; no missing scripts or game singletons; all workshop buttons wired");
+            File.WriteAllText(Work + "validation.txt", $"{manager.models.Count} models / {manager.models.Sum(m => m.motions.Count)} motions / {manager.panels.Count} UI previews; no missing scripts or game singletons; all workshop buttons wired");
             manager.NextModel(-manager.modelIndex);
             manager.models[0].instance.SetActive(true);
             manager.models[0].motions[0].clip.SampleAnimation(manager.models[0].animator.gameObject, manager.models[0].motions[0].clip.length * 0.5f);

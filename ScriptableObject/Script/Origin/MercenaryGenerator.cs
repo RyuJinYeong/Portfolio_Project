@@ -284,8 +284,6 @@ public static class MercenaryGenerator
             0,
             random);
 
-        ApplyRandomSkills(character, template.randomSkillPool, template.randomSkillCount, random);
-
         character.RemoveAllTraits(null);
         character.ApplyAllTraits(null);
         character.UpdateFinalStats();
@@ -308,15 +306,19 @@ public static class MercenaryGenerator
         character.UpdateFinalStats();
 
         character.CurrentHp = character.FinalStats.MaxHp;
+        ApplyRandomSkills(character, template.randomSkillPool, template.randomSkillCount, random,
+            template.randomSkillChance, template.additionalRandomSkillChance);
+        EquipmentManager.UpdateSkillAvailability(character);
         character.CurrentStamina = character.FinalStats.MaxStamina;
         character.CurrentMentality = character.FinalStats.MaxMentality;
 
         return character;
     }
 
-    private static void ApplyGuaranteedUnknownOriginTrait(
+    internal static void ApplyGuaranteedUnknownOriginTrait(
         CharacterData character,
-        System.Random random)
+        System.Random random,
+        bool aptitudeOnly = false)
     {
         if (character == null || character.originId != UnknownOriginId ||
             GameDataRegistry.Instance == null)
@@ -335,7 +337,13 @@ public static class MercenaryGenerator
         if (candidates.Count == 0)
             return;
 
+        var aptitudes = candidates.FindAll(t => TraitGenerationUtility.IsElementalAptitude(t.id));
+        candidates.RemoveAll(t => TraitGenerationUtility.IsElementalAptitude(t.id));
+        if (aptitudes.Count > 0 && !character.Traits.Exists(t => t != null && TraitGenerationUtility.IsElementalAptitude(t.traitId)))
+            candidates.Add(aptitudes[random.Next(aptitudes.Count)]);
+        if (candidates.Count == 0) return;
         TraitDefinitionSO selected = candidates[random.Next(0, candidates.Count)];
+        if (aptitudeOnly && !TraitGenerationUtility.IsElementalAptitude(selected.id)) return;
         TraitGradeUtility.AddTrait(character.Traits, selected, TraitGrade.C);
     }
 
@@ -378,16 +386,29 @@ public static class MercenaryGenerator
         CharacterData character,
         List<int> pool,
         int count,
-        System.Random random)
+        System.Random random,
+        int firstChance,
+        int additionalChance)
     {
         if (character == null || pool == null || count <= 0)
             return;
 
-        List<int> candidates = new List<int>(pool);
+        List<int> candidates = new List<int>();
+        int tier = Mathf.Clamp((character.Level - 1) / 10 + 1, 1, 5);
+        foreach (int uid in pool)
+        {
+            SkillDefinitionSO candidate = GameDataRegistry.Instance.GetSkill(uid);
+            if (candidate != null && !candidates.Contains(uid) && !HasSkill(character, uid) &&
+                candidate.CanAppearInRewardPool(tier) && candidate.CanBeAcquiredBy(character))
+                candidates.Add(uid);
+        }
 
         for (int i = 0; i < count; i++)
         {
             if (candidates.Count == 0)
+                return;
+
+            if (random.Next(100) >= Mathf.Clamp(i == 0 ? firstChance : additionalChance, 0, 100))
                 return;
 
             int index = random.Next(0, candidates.Count);

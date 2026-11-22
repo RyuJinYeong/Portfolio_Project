@@ -20,7 +20,14 @@ public enum QuestEncounterEffectType
     StartBattle,
     RandomRegisteredItem,
     RandomCraftingMaterial,
-    RandomEquipmentRecipe
+    RandomEquipmentRecipe,
+    RefillCampSupplies,
+    FirstAid
+}
+
+public enum QuestEncounterRouteHint
+{
+    None, Combat, NonCombat
 }
 
 public enum QuestEncounterTargetScope
@@ -86,6 +93,7 @@ public class QuestEncounterOutcomeData
 
     public QuestEncounterEffectType effectType;
     public QuestEncounterTargetScope targetScope;
+    public QuestEncounterRouteHint routeHint;
 
     [Range(0, 100)] public int recoveryPercent = 20;
 
@@ -102,6 +110,7 @@ public class QuestEncounterOutcomeData
 
     [Header("Equipment Reward")]
     [Min(1)] public int equipmentTier = 1;
+    public EquipmentRarity minEquipmentRarity = EquipmentRarity.Common;
     public EquipmentRarity maxEquipmentRarity = EquipmentRarity.Common;
 
     [Header("Registered Item Reward")]

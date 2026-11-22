@@ -84,11 +84,32 @@ public partial class MultiplayerSession
 
     private void SaveExpeditionProgress(ExpeditionState state)
     {
-        if (PlayerManager.Instance.HasSharedReceipt(state.id) ||
-            (state.friendly == null && state.phase != ExpeditionPhase.Map && state.phase != ExpeditionPhase.Result &&
-             !(state.phase == ExpeditionPhase.Encounter && state.decision?.kind == "merchant"))) return;
-        if ((state.friendly == null && !PlayerManager.Instance.AdvanceDispatches(state.runtime, true)) ||
-            !PlayerManager.Instance.SaveSharedCheckpoint(state))
+        if (PlayerManager.Instance.HasSharedReceipt(state.id)) return;
+        if (state.friendly == null && state.phase == ExpeditionPhase.Battle)
+        {
+            var saved = PlayerManager.Instance.SharedCheckpoint;
+            if (saved?.id != state.id || saved.finished || saved.settlementPrepared) return;
+            var checkpoint = GreedDungeon.Copy(saved);
+            bool changed = false;
+            foreach (var slot in checkpoint.party)
+            {
+                var current = state.party.Find(p => p.character.id == slot.character.id);
+                if (current == null || current.formationLane < 0 || current.formationLane >= FormationUtility.LaneCount ||
+                    (slot.isFront == current.isFront && slot.formationLane == current.formationLane)) continue;
+                slot.isFront = current.isFront;
+                slot.formationLane = current.formationLane;
+                changed = true;
+            }
+            if (changed && !PlayerManager.Instance.SaveSharedCheckpoint(checkpoint))
+                Status = "공동 원정 배치 정보를 저장하지 못했습니다.";
+            return;
+        }
+        if (state.friendly == null && state.phase != ExpeditionPhase.Map && state.phase != ExpeditionPhase.Result &&
+            !(state.phase == ExpeditionPhase.Encounter && state.decision?.kind == "merchant")) return;
+        int repeatCost = 0;
+        bool progressed = state.friendly != null || PlayerManager.Instance.AdvanceDispatches(state.runtime, out repeatCost, true);
+        if (beforeExpedition != null) beforeExpedition.gold -= repeatCost;
+        if (!progressed || !PlayerManager.Instance.SaveSharedCheckpoint(state))
         {
             Status = "공동 원정 진행 상태를 저장하지 못했습니다.";
             SendExpeditionCommand("reject");

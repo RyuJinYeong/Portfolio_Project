@@ -13,6 +13,11 @@ public class CharacterManager : MonoBehaviour
     public Transform characterPool;
     public bool isFront; // 캐릭터의 전열 여부를 나타내는 불린형 필드
     public int formationLane = -1;
+    [System.NonSerialized] public int battleCell = -1;
+    [System.NonSerialized] internal int lastEvadedFrom = -1;
+    [System.NonSerialized] internal int pendingEvadeCell = -1;
+    public int BattleCell => battleCell >= 0 ? battleCell :
+        FormationUtility.StartCell(character != null && character.IsMine, isFront, formationLane);
     public bool isPlayerTurn; // 플레이어 턴 여부 확인
     public bool hasExtraTurn;
 
@@ -144,18 +149,21 @@ public class CharacterManager : MonoBehaviour
         int damage,
         SkillType damageType,
         SkillAttribute damageAttribute,
-        bool suppressZeroDamagePopup)
+        bool suppressZeroDamagePopup,
+        bool isCritical = false,
+        bool counterSucceeded = false,
+        float terrainMultiplier = 1f)
     {
-        int finalDamage = damageHandler.TakeDamage(character, damage, damageType, damageAttribute);
+        int finalDamage = damageHandler.TakeDamage(character, damage, damageType, damageAttribute, terrainMultiplier);
 
         if (!suppressZeroDamagePopup || finalDamage > 0)
         {
             BattlePresentationDirector director = BattlePresentationDirector.Instance;
 
             if (director == null ||
-                !director.TryQueueDamagePopup(finalDamage, transform.position))
+                !director.TryQueueDamagePopup(finalDamage, transform.position, isCritical, counterSucceeded))
             {
-                UIManager.Instance?.ShowDamage(finalDamage, transform.position);
+                UIManager.Instance?.ShowDamage(finalDamage, transform.position, isCritical, counterSucceeded);
             }
         }
 

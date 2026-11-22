@@ -24,5 +24,6 @@ public enum StatusEffectType
     PhysicalCounterImmunity,
     MagicalCounterImmunity,
     Poison,
-    ExpeditionModifier
+    ExpeditionModifier,
+    Knockback
 }

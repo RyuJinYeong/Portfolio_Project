@@ -1,3 +1,16 @@
+﻿public enum SkillAimType { Character, Tile }
+public enum SkillDeliveryType { Direct, Projectile, Ground }
+[System.Flags]
+public enum SkillTargetFaction { None = 0, Enemy = 1, Ally = 2, Self = 4 }
+[System.Flags]
+public enum SkillCounterKinds { None = 0, Evade = 1, Parry = 2, Guard = 4, Break = 8, All = 15 }
+
+public enum SkillActionCategory
+{
+    Normal,
+    Displacement
+}
+
 public enum SkillStyle
 {
     Strength,   // 힘

@@ -187,22 +187,32 @@ public class TownTraitPreviewCardUI : MonoBehaviour
         AppendValue(text, "대성공 피해", stats.CriticalDamageBonus, "%");
         AppendValue(text, "대응 성공률", stats.DefenseSkillSuccessRateBonus, "%");
         AppendValue(text, "상태이상 저항", stats.StatusResistance, "%");
-        AppendValue(text, "기본기 스킬 특화", stats.BasicSpecialization, "%");
-        AppendValue(text, "무기술 스킬 특화", stats.WeaponArtSpecialization, "%");
-        AppendValue(text, "검술 스킬 특화", stats.SwordsmanshipSpecialization, "%");
-        AppendValue(text, "궁술 스킬 특화", stats.ArcherySpecialization, "%");
-        AppendValue(text, "방패술 스킬 특화", stats.ShieldArtSpecialization, "%");
-        AppendValue(text, "체술 스킬 특화", stats.MartialArtSpecialization, "%");
-        AppendValue(text, "단검술 스킬 특화", stats.DaggerArtSpecialization, "%");
-        AppendValue(text, "마법 스킬 특화", stats.MagicSpecialization, "%");
-        AppendValue(text, "몬스터 스킬 특화", stats.MonsterSpecialization, "%");
+        if (stats.BasicSpecialization != 0 && stats.BasicSpecialization == stats.WeaponArtSpecialization &&
+            stats.BasicSpecialization == stats.SwordsmanshipSpecialization && stats.BasicSpecialization == stats.ArcherySpecialization &&
+            stats.BasicSpecialization == stats.ShieldArtSpecialization && stats.BasicSpecialization == stats.MartialArtSpecialization &&
+            stats.BasicSpecialization == stats.DaggerArtSpecialization && stats.BasicSpecialization == stats.MagicSpecialization &&
+            stats.BasicSpecialization == stats.MonsterSpecialization)
+            AppendValue(text, "모든 스킬 특화", stats.BasicSpecialization, "%");
+        else
+        {
+            AppendValue(text, "기본기 스킬 특화", stats.BasicSpecialization, "%");
+            AppendValue(text, "무기술 스킬 특화", stats.WeaponArtSpecialization, "%");
+            AppendValue(text, "검술 스킬 특화", stats.SwordsmanshipSpecialization, "%");
+            AppendValue(text, "궁술 스킬 특화", stats.ArcherySpecialization, "%");
+            AppendValue(text, "방패술 스킬 특화", stats.ShieldArtSpecialization, "%");
+            AppendValue(text, "체술 스킬 특화", stats.MartialArtSpecialization, "%");
+            AppendValue(text, "단검술 스킬 특화", stats.DaggerArtSpecialization, "%");
+            AppendValue(text, "마법 스킬 특화", stats.MagicSpecialization, "%");
+            AppendValue(text, "몬스터 스킬 특화", stats.MonsterSpecialization, "%");
+        }
         AppendValue(text, "맵 탐지 범위", stats.MapDetectionRange);
         AppendValue(text, "골드 획득률", stats.GoldAcquisitionRateBonus, "%");
         AppendValue(text, "아이템 드롭률", stats.ItemDropRateBonus, "%");
+        AppendValue(text, "이동력", stats.Movement);
         AppendValue(text, "처치 시 HP 회복", stats.KillHpRecovery);
         AppendValue(text, "처치 시 지구력 회복", stats.KillStaminaRecovery);
         AppendValue(text, "처치 시 정신력 회복", stats.KillMentalityRecovery);
-        AppendValue(text, "스킬 시전 속도", stats.SkillActivationSpeedBonus, "%");
+        AppendValue(text, "공격·시전 속도", stats.SkillActivationSpeedBonus, "%");
         AppendValue(text, "개인 휴식 시 HP 회복량", stats.PersonalRestHpRecoveryBonus, "%p");
         AppendValue(text, "개인 휴식 시 사기 회복량", stats.PersonalRestMoraleRecoveryBonus, "%p");
         AppendValue(text, "휴식 시 HP 회복량", stats.PartyRestHpRecoveryBonus, "%p");

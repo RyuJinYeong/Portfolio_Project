@@ -15,6 +15,7 @@ public class QuestPanelItem : MonoBehaviour
     public TextMeshProUGUI bossText;
     public TextMeshProUGUI recommendText;   // 예: "권장 레벨 4 / 권장 3명 (최대 5명)"
     public TextMeshProUGUI environmentText;
+    [SerializeField] private Image conditionIcon;
     public TextMeshProUGUI rewardText;
 
     [Header("Buttons")]
@@ -119,7 +120,13 @@ public class QuestPanelItem : MonoBehaviour
 
 
         if (!string.IsNullOrEmpty(environment))
-            environmentText.text = $"의뢰 조건: {environment}";
+            environmentText.text = detailViewMode ? $"의뢰 조건: {environment}" :
+                GameDataRegistry.Instance.GetStatusEffect(def.stageConditionId).statusName;
+        if (conditionIcon != null)
+        {
+            conditionIcon.sprite = def.isGreedDungeon ? null : GameDataRegistry.Instance?.GetStatusEffect(def.stageConditionId)?.icon;
+            conditionIcon.enabled = conditionIcon.sprite != null;
+        }
 
 
         rewardText.text =
@@ -207,8 +214,6 @@ public class QuestPanelItem : MonoBehaviour
         monsterText.gameObject.SetActive(detailViewMode);
         bossText.gameObject.SetActive(
             detailViewMode && bossText.gameObject.activeSelf);
-        environmentText.gameObject.SetActive(
-            detailViewMode && environmentText.gameObject.activeSelf);
 
         reserveButton.gameObject.SetActive(!detailViewMode);
         acceptButton.gameObject.SetActive(detailViewMode);

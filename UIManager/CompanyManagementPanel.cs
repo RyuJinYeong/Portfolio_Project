@@ -1,6 +1,7 @@
 ﻿using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
+using System.Linq;
 
 public class CompanyManagementPanel : MonoBehaviour
 {
@@ -20,7 +21,20 @@ public class CompanyManagementPanel : MonoBehaviour
     public Button closeButton;
     public Button goalButton;
     public TMP_Text upgradeReasonText;
+    [System.Serializable]
+    public class ReputationView
+    {
+        public QuestIssuer issuer;
+        public Button button;
+        public GameObject details;
+        public TMP_Text name, progress, detailName, detailProgress, currentSupply, nextSupply, pointsRequirement, questsRequirement;
+        public Image progressFill, detailProgressFill;
+    }
+    public GameObject facilitiesTab, reputationTab;
+    public Button facilitiesTabButton, reputationTabButton;
+    public ReputationView[] reputationViews;
     private CompanyFacilityType selected;
+    private int selectedInstitution;
 
     private void Awake()
     {
@@ -32,6 +46,22 @@ public class CompanyManagementPanel : MonoBehaviour
         upgradeButton.onClick.AddListener(Upgrade);
         renameButton.onClick.AddListener(Rename);
         closeButton.onClick.AddListener(Close);
+        facilitiesTabButton?.onClick.AddListener(() =>
+        {
+            facilitiesTab.SetActive(true); reputationTab.SetActive(false);
+            facilitiesTabButton.interactable = false; reputationTabButton.interactable = true;
+        });
+        reputationTabButton?.onClick.AddListener(() =>
+        {
+            facilitiesTab.SetActive(false); reputationTab.SetActive(true);
+            facilitiesTabButton.interactable = true; reputationTabButton.interactable = false;
+            RefreshReputation();
+        });
+        for (int i = 0; i < (reputationViews?.Length ?? 0); i++)
+        {
+            int index = i;
+            reputationViews[i].button.onClick.AddListener(() => { selectedInstitution = index; RefreshReputation(); });
+        }
         goalButton?.onClick.AddListener(() =>
         {
             PlayerManager.Instance.GetCurrentPlayerData().facilityGoal = (int)selected;
@@ -47,6 +77,43 @@ public class CompanyManagementPanel : MonoBehaviour
         companyNameInput.SetTextWithoutNotify(player?.playerName ?? "");
         feedbackText.text = "";
         Refresh();
+        RefreshReputation();
+    }
+
+    private void RefreshReputation()
+    {
+        var settings = CompanyFacilitySettings.Current;
+        if (settings == null || reputationViews == null) return;
+        for (int i = 0; i < reputationViews.Length; i++)
+        {
+            var view = reputationViews[i];
+            int level = settings.GetReputation(view.issuer, out int points, out var quests);
+            string name = view.issuer switch
+            {
+                QuestIssuer.WarriorGuild => "전사 길드", QuestIssuer.SwordDojo => "검술 도장",
+                QuestIssuer.HunterGuild => "사냥꾼 길드", QuestIssuer.MageTower => "마법사 탑",
+                QuestIssuer.TownCouncil => "마을 의회", _ => "도적 길드"
+            };
+            view.name.text = $"{name}  Lv.{level}";
+            view.detailName.text = $"{name}  ·  신뢰도 Lv.{level}";
+            view.details.SetActive(i == selectedInstitution);
+            view.button.interactable = i != selectedInstitution;
+            bool maximum = level >= (settings.reputationLevels?.Length ?? 0);
+            var next = maximum ? null : settings.reputationLevels[level];
+            view.progress.text = maximum ? $"{points} · 최고 레벨" : $"{points} / {next.points}";
+            view.detailProgress.text = view.progress.text;
+            float progress = maximum ? 1 : Mathf.Clamp01(points / (float)Mathf.Max(1, next.points));
+            view.progressFill.rectTransform.localScale = view.detailProgressFill.rectTransform.localScale = new Vector3(progress, 1, 1);
+            var supplies = settings.institutionSupplies ?? System.Array.Empty<CompanyFacilitySettings.InstitutionSupply>();
+            string Describe(CompanyFacilitySettings.InstitutionSupply s) => $"{settings.SupplyName(s)} {s.stock}{(s.skillUid > 0 ? "권" : "개")}   {s.price:N0} G";
+            var current = supplies.Where(s => s.issuer == view.issuer && s.level <= level).Select(Describe).ToArray();
+            var upcoming = supplies.Where(s => s.issuer == view.issuer && s.level == level + 1).Select(Describe).ToArray();
+            view.currentSupply.text = current.Length > 0 ? string.Join("\n", current) : "기본 판매 품목 이용 가능";
+            view.nextSupply.text = maximum ? "모든 납품 품목 해금" : upcoming.Length > 0 ? string.Join("\n", upcoming) : "추가 납품 없음";
+            view.pointsRequirement.text = maximum ? "최고 레벨" : $"신뢰도 {points} / {next.points}";
+            view.questsRequirement.text = maximum ? $"완료 의뢰 {quests.Count}건" :
+                $"T{next.questTier} 이상 완료 {quests.Count(q => q.tier >= next.questTier)} / {next.questCount}건";
+        }
     }
 
     public void Open()
@@ -149,6 +216,7 @@ public class CompanyManagementPanel : MonoBehaviour
     {
         switch (type)
         {
+            case CompanyFacilityType.ExpeditionBag: return $"가방 {level.capacity}칸 · 일반 물품 {level.capacity - 1}칸";
             case CompanyFacilityType.SupplyPouch: return $"최대 보급량  {level.capacity} · 1당 {CompanyFacilitySettings.Current.supplyUnitPrice} G";
             case CompanyFacilityType.Dispatch:
                 int index = System.Array.IndexOf(CompanyFacilitySettings.Current.facilities[(int)type].levels, level);

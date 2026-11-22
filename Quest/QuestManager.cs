@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
@@ -120,6 +120,7 @@ public class QuestRouteNode
     public Dictionary<string, List<TownShopBuybackItem>> merchantInventories = new();
     public bool encounterResolved;
     public List<int> encounterMonsterRoleIds = new();
+    public bool encounterRevealed;
     public bool encounterInsightRolled;
     public bool encounterInsightSucceeded;
     public string encounterInsightCharacterName;
@@ -734,6 +735,8 @@ public class QuestManager : MonoBehaviour
         if (entry == null || (entry.def.isGreedDungeon && !GreedDungeon.HasTicket(PlayerManager.Instance.GetCurrentPlayerData(), entry.def.tier)))
             return false;
 
+        if (partyIds.Count > Mathf.Clamp(entry.def.recommendedPartySize, 1, 4)) return false;
+
         if (entry.def.isGreedDungeon)
         {
             var session = MultiplayerSession.Instance;
@@ -807,6 +810,16 @@ public class QuestManager : MonoBehaviour
         return true;
     }
 
+
+    internal void RemoveDismissedRescueTarget(string characterId, HashSet<string> removedQuestIds)
+    {
+        if (board == null) return;
+        foreach (var entry in board)
+            if (entry?.def?.isRescueQuest == true)
+                entry.def.rescueCharacterIds?.RemoveAll(id => id == characterId);
+        board.RemoveAll(entry => entry?.def != null && removedQuestIds.Contains(entry.def.id));
+        OnBoardChanged?.Invoke();
+    }
 
     private void ExpirePendingRescueQuests(string acceptedQuestId)
     {
@@ -884,6 +897,7 @@ public class QuestManager : MonoBehaviour
             BuildRoute(active);
 
         GreedDungeon.MigratePenalties(active);
+        GreedDungeon.ConfigureStage(active);
         if (active.expeditionStatuses?.Count > 0 || active.def.stageConditionId != 0)
             foreach (string id in active.partyCharacterIds)
             {
@@ -932,10 +946,16 @@ public class QuestManager : MonoBehaviour
 
         if (active == null || active.def == null || current == null ||
             (current.type != QuestRouteNodeType.RandomEncounter &&
-             current.type != QuestRouteNodeType.Rest) ||
+             current.type != QuestRouteNodeType.Rest && current.type != QuestRouteNodeType.GreedChest) ||
             GameDataRegistry.Instance == null)
         {
             return null;
+        }
+
+        if (active.def.isGreedDungeon && current.type == QuestRouteNodeType.GreedChest)
+        {
+            current.encounterId = "dungeon_suspicious_chest";
+            return GameDataRegistry.Instance.GetQuestEncounter(current.encounterId);
         }
 
         if (active.greed != null && current.type == QuestRouteNodeType.Rest)
@@ -1008,6 +1028,79 @@ public class QuestManager : MonoBehaviour
         return null;
     }
 
+
+    internal static int GetPartyDetectionRange(ActiveQuestRuntime active)
+    {
+        int highestMapDetectionRange = 0;
+
+        if (active?.partyCharacterIds != null)
+        {
+            foreach (string characterId in active.partyCharacterIds)
+            {
+                CharacterManager manager = CharacterPoolManager.Instance != null
+                    ? CharacterPoolManager.Instance.Get(characterId)
+                    : null;
+
+                if (manager == null && GameManager.Instance != null)
+                {
+                    foreach (CharacterManager candidate in GameManager.Instance.GetAllCharacters())
+                    {
+                        if (candidate?.character != null && candidate.character.ID == characterId)
+                        {
+                            manager = candidate;
+                            break;
+                        }
+                    }
+                }
+
+                CharacterSpecialStats specialStats = manager?.character?.FinalSpecialStats;
+
+                if (specialStats != null)
+                {
+                    highestMapDetectionRange = Mathf.Max(
+                        highestMapDetectionRange,
+                        specialStats.MapDetectionRange);
+                }
+            }
+        }
+
+        int tier = Mathf.Max(1, active?.def?.tier ?? 1);
+        int range = Mathf.Max(1, highestMapDetectionRange / tier);
+        var condition = active?.greed == null && active?.stageConditionRemoved == false
+            ? GameDataRegistry.Instance?.GetStatusEffect(active.def?.stageConditionId ?? 0) : null;
+        if (condition != null)
+            range = range * (100 - Mathf.Clamp(condition.mapDetectionReductionPercent * Mathf.Max(1, active.def.stageConditionStacks), 0, 100)) / 100;
+        return Mathf.Max(1, range);
+    }
+
+    internal static QuestRouteNode RevealEncounterDestination(ActiveQuestRuntime runtime, QuestEncounterRouteHint hint)
+    {
+        if (hint == QuestEncounterRouteHint.None || runtime?.routeNodes == null) return null;
+        var nodes = runtime.routeNodes.Where(n => n != null).ToDictionary(n => n.id);
+        if (!nodes.TryGetValue(runtime.currentRouteNodeId, out var current)) return null;
+        int visibleRange = GetPartyDetectionRange(runtime);
+        var visited = new HashSet<int> { current.id };
+        var pending = new Queue<(QuestRouteNode node, int distance)>();
+        pending.Enqueue((current, 0));
+        while (pending.Count > 0)
+        {
+            var (node, distance) = pending.Dequeue();
+            if (distance > visibleRange && !node.cleared && !node.encounterRevealed)
+            {
+                bool combat = node.type == QuestRouteNodeType.Battle || node.type == QuestRouteNodeType.Elite || node.type == QuestRouteNodeType.Boss;
+                bool nonCombat = node.type == QuestRouteNodeType.RandomEncounter || node.type == QuestRouteNodeType.Rest;
+                if (hint == QuestEncounterRouteHint.Combat ? combat : nonCombat)
+                {
+                    node.encounterRevealed = true;
+                    return node;
+                }
+            }
+            if (node.nextNodeIds == null) continue;
+            foreach (int id in node.nextNodeIds)
+                if (nodes.TryGetValue(id, out var next) && visited.Add(id)) pending.Enqueue((next, distance + 1));
+        }
+        return null;
+    }
 
     public bool ResolveCurrentEncounterInsight(QuestEncounterDefinitionSO encounter)
     {
@@ -1152,7 +1245,7 @@ public class QuestManager : MonoBehaviour
             EnsureActiveRoute();
         }
         if (MultiplayerSession.Instance?.InExpedition != true)
-            PlayerManager.Instance.AdvanceDispatches(active);
+            PlayerManager.Instance.AdvanceDispatches(active, out _);
         AdvanceEncounterEffects(current.id);
         OnActiveChanged?.Invoke();
 
@@ -1779,7 +1872,7 @@ public class QuestManager : MonoBehaviour
 
         foreach (string characterId in rescueQuest.rescueCharacterIds)
         {
-            if (string.IsNullOrEmpty(characterId))
+            if (string.IsNullOrEmpty(characterId) || !playerData.missingCharacterIds.Contains(characterId))
                 continue;
 
             playerData.missingCharacterIds.RemoveAll(id => id == characterId);
@@ -2063,7 +2156,11 @@ public class QuestManager : MonoBehaviour
         if (!CanAccept() || tier < 1 || tier > 5 || GreedDungeon.Pool(tier).Count == 0 ||
             GreedDungeon.AvailableStages(tier).Count == 0) return null;
         var existing = board.Find(e => e.def?.isGreedDungeon == true && e.def.tier == tier);
-        if (existing != null) return existing.def;
+        if (existing != null)
+        {
+            GreedDungeon.ConfigureStage(new ActiveQuestRuntime { def = existing.def });
+            return existing.def;
+        }
         QuestDef quest = GenerateOneQuest(0);
         if (quest == null || string.IsNullOrEmpty(quest.stageKey) || quest.enemyPool.Count == 0) return null;
         quest.isGreedDungeon = true;
@@ -2071,6 +2168,7 @@ public class QuestManager : MonoBehaviour
         quest.secondaryBossUid = 0;
         quest.bossUid = 0;
         quest.tier = tier;
+        GreedDungeon.ConfigureStage(new ActiveQuestRuntime { def = quest });
         quest.title = $"탐욕던전 T{tier}";
         quest.recommendedLevel = (tier - 1) * 10 + 5;
         quest.recommendedPartySize = 3;

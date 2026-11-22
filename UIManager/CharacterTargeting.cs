@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using SoftKitty.InventoryEngine;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -12,16 +12,27 @@ public class CharacterTargeting : MonoBehaviour
     [Min(0.1f)] public float dottedPatternLength = 1.2f;
 
     private Camera mainCamera;
+    internal Camera BattleCamera => mainCamera != null && mainCamera.isActiveAndEnabled ? mainCamera : Camera.main;
     private CharacterManager selectedCharacter;
     private CharacterManager selectedTarget;
 
+    private bool terrainTooltip;
     public SkillDefinitionSO selectedSkill;
     private bool selectedSkillConcealed;
 
     private bool isTargeting = false;
     public bool isDefenseSkillTargeting = false;
     private bool isDefenseCharacterTargeting = false;
+    private readonly Dictionary<int, List<(CharacterManager ward, int cost, int bonus)>> protectionTiles = new();
+    private readonly Dictionary<int, string> unavailableProtectionTiles = new();
+    private int hoveredProtectionCell = -1;
+    private int protectionChoice;
     private bool showingProtectionCost;
+    private bool showingAttackCost;
+    [SerializeField] private Canvas skillAreaPrefab;
+    private Canvas skillArea;
+    [SerializeField] private Canvas protectionAreaPrefab;
+    private Canvas protectionArea;
 
     public int curveResolution = 50;
 
@@ -31,7 +42,13 @@ public class CharacterTargeting : MonoBehaviour
     private Outline currentHoverOutline;
     private Outline selectedCharacterOutline;
     private CharacterManager portraitHoverCharacter;
+    private PointerEventData hoverPointer;
+    private readonly List<RaycastResult> hoverHits = new();
     private bool presentationOutlinesSuppressed;
+    private readonly List<Outline> presentationOutlines = new();
+    private SkillQueueData highlightedAction;
+    private CharacterManager highlightedProtector;
+    private bool highlightedImpactPending;
 
     private readonly List<LineRenderer> confirmedLineRenderers = new();
     private LineRenderer previewLineRenderer;
@@ -50,6 +67,9 @@ public class CharacterTargeting : MonoBehaviour
 
     void Update()
     {
+        if (!isDefenseCharacterTargeting && skillArea != null) skillArea.gameObject.SetActive(false);
+        if (!isDefenseCharacterTargeting && protectionArea != null) protectionArea.gameObject.SetActive(false);
+        if (UIManager.Instance?.ChoosingFormation == true || UIManager.Instance?.FormationClickFrame == Time.frameCount) return;
         bool selectedCharacterIsAlive = selectedCharacter != null &&
                                         selectedCharacter.character != null &&
                                         selectedCharacter.character.IsAlive;
@@ -76,11 +96,17 @@ public class CharacterTargeting : MonoBehaviour
                 presentationOutlinesSuppressed = true;
             }
 
+            var director = BattlePresentationDirector.Instance;
+            UpdatePresentationHighlights(director.PresentingAction, director.IsImpactPending);
+            if (director.IsImpactPending && director.PresentingAction != null)
+                RefreshSkillArea(director.PresentingAction.target, director.PresentingAction);
+
             return;
         }
 
         if (presentationOutlinesSuppressed)
         {
+            UpdatePresentationHighlights(null, false);
             presentationOutlinesSuppressed = false;
 
             if (selectedCharacterOutline != null && selectedCharacterIsAlive)
@@ -101,6 +127,22 @@ public class CharacterTargeting : MonoBehaviour
         if (mainCamera == null)
             return;
 
+        RaycastHit terrainHit = default;
+        bool hoverTerrain = !(isTargeting && selectedSkill?.aimType == SkillAimType.Tile) && !isDefenseCharacterTargeting && !isDefenseSkillTargeting &&
+            EventSystem.current?.IsPointerOverGameObject() != true &&
+            Physics.Raycast(mainCamera.ScreenPointToRay(Input.mousePosition), out terrainHit, Mathf.Infinity, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Collide);
+        var board = SpawnPointManager.Instance;
+        if (hoverTerrain && board != null && board.HitTerrain(terrainHit.transform) is SpawnPointManager.TerrainPiece piece)
+        {
+            TooltipManager.Instance?.ShowTooltip(board.Describe(piece), Input.mousePosition);
+            terrainTooltip = true;
+            RefreshTerrainArea(board, piece);
+            if (isTargeting && Input.GetMouseButtonDown(0) && board.TryStrikeTerrain(selectedCharacter,selectedSkill,piece.cell))
+                StopTargeting();
+            if (isTargeting && Input.GetMouseButtonDown(1)) CancelTargeting();
+            return;
+        }
+        if (terrainTooltip) { terrainTooltip = false; TooltipManager.Instance?.HideTooltip(); }
         HandleHoverOutline();
 
         if (!isTargeting &&
@@ -130,10 +172,62 @@ public class CharacterTargeting : MonoBehaviour
         {
             HandleDefenseTargeting();
         }
+        if (!isTargeting && !isDefenseCharacterTargeting)
+        {
+            var hovered = TooltipManager.Instance?.hoveredBattleIcon?.GetComponent<SkillButton>();
+            var queued = hovered?.pairedAttackQueueData ?? hovered?.queueData;
+            if (queued != null && !queued.skill.isCounterSkill) RefreshSkillArea(queued.target, queued);
+        }
     }
 
     private void HandleSkillTargeting()
     {
+        if (!isDefenseSkillTargeting && selectedSkill?.aimType == SkillAimType.Tile)
+        {
+            if (skillArea != null) skillArea.gameObject.SetActive(false);
+            if (Input.GetMouseButtonDown(1)) { CancelTargeting(); return; }
+            var board = SpawnPointManager.Instance;
+            if (EventSystem.current?.IsPointerOverGameObject() == true || board == null ||
+                !board.TryCellPosition(0, out var origin) || !board.TryCellPosition(1, out var across) ||
+                !board.TryCellPosition(FormationUtility.LaneCount, out var forward)) return;
+            Vector3 x = across - origin, y = forward - origin;
+            var plane = new Plane(Vector3.Cross(x, y).normalized, origin);
+            Ray ray = mainCamera.ScreenPointToRay(Input.mousePosition);
+            if (!plane.Raycast(ray, out float distance)) return;
+            Vector3 offset = ray.GetPoint(distance) - origin;
+            float cross = Vector3.Dot(x, y);
+            float determinant = x.sqrMagnitude * y.sqrMagnitude - cross * cross;
+            if (Mathf.Abs(determinant) < .0001f) return;
+            int lane = Mathf.RoundToInt((Vector3.Dot(offset, x) * y.sqrMagnitude - Vector3.Dot(offset, y) * cross) / determinant);
+            int depth = Mathf.RoundToInt((Vector3.Dot(offset, y) * x.sqrMagnitude - Vector3.Dot(offset, x) * cross) / determinant);
+            if (lane < 0 || lane >= FormationUtility.LaneCount || depth < 0 || depth >= FormationUtility.Depth) return;
+            int cell = depth * FormationUtility.LaneCount + lane;
+            RefreshSkillArea(null, cellOverride: cell);
+            if (Input.GetMouseButtonDown(0))
+            {
+                selectedCharacter.combatHandler.SelectSkill(selectedSkill, null, selectedSkillConcealed, cell);
+                StopTargeting();
+            }
+            return;
+        }
+        bool hadCost = showingAttackCost;
+        showingAttackCost = false;
+        CharacterManager hover = portraitHoverCharacter;
+        bool overUI = EventSystem.current?.IsPointerOverGameObject() == true;
+        if (hover == null && overUI && !isDefenseSkillTargeting)
+        {
+            if (hoverPointer == null || hoverPointer.currentInputModule != EventSystem.current.currentInputModule)
+                hoverPointer = new PointerEventData(EventSystem.current);
+            hoverPointer.position = Input.mousePosition;
+            EventSystem.current.RaycastAll(hoverPointer, hoverHits);
+            if (hoverHits.Count > 0)
+                hover = hoverHits[0].gameObject.GetComponentInParent<CharacterManager>();
+            hoverHits.Clear();
+        }
+        if (hover == null && !overUI && Physics.Raycast(mainCamera.ScreenPointToRay(Input.mousePosition), out RaycastHit aimHit))
+            hover = aimHit.transform.GetComponentInParent<CharacterManager>();
+        RefreshSkillArea(hover);
+        if (hadCost && !showingAttackCost && !overUI) TooltipManager.Instance?.HideTooltip();
         if (Input.GetMouseButtonDown(0) && !EventSystem.current.IsPointerOverGameObject())
         {
             Ray ray = mainCamera.ScreenPointToRay(Input.mousePosition);
@@ -154,31 +248,261 @@ public class CharacterTargeting : MonoBehaviour
         }
     }
 
+    private void UpdatePresentationHighlights(SkillQueueData action, bool pending)
+    {
+        var combat = action?.user?.combatHandler;
+        var protector = combat?.LastProtectionSucceeded == true ? combat.LastResolvedTarget : null;
+        if (highlightedAction == action && highlightedProtector == protector && highlightedImpactPending == pending)
+            return;
+
+        foreach (var outline in presentationOutlines)
+            if (outline != null) outline.enabled = false;
+        presentationOutlines.Clear();
+        highlightedAction = action;
+        highlightedProtector = protector;
+        highlightedImpactPending = pending;
+        if (action == null) return;
+
+        var characters = GameManager.Instance?.GetAllCharacters();
+        if (characters == null) return;
+        foreach (var character in characters)
+        {
+            if (character?.character?.IsAlive != true) continue;
+            bool actor = character == action.user;
+            bool protects = pending && protector != null && protector != action.target && character == protector;
+            bool target = pending && action.Affects(character);
+            if (!actor && !protects && !target) continue;
+            var outline = character.GetComponentInChildren<Outline>(true);
+            if (outline == null) continue;
+            outline.OutlineColor = actor ? new Color(1f, 0.8f, 0.35f) :
+                protects ? new Color(0.25f, 0.8f, 1f) : hoverOutlineColor;
+            outline.enabled = true;
+            presentationOutlines.Add(outline);
+        }
+    }
+
+    private void RefreshSkillArea(CharacterManager target, SkillQueueData presentation = null, int cellOverride = -1)
+    {
+        if (skillArea != null) skillArea.gameObject.SetActive(false);
+        var skill = presentation != null ? presentation.skill : selectedSkill;
+        if (TurnManager.Instance?.IsBattleInProgress != true || skill == null ||
+            skillAreaPrefab == null || (skill.aimType != SkillAimType.Tile && target?.character == null)) return;
+        if (presentation == null && (!isTargeting || isDefenseSkillTargeting || selectedCharacter?.character == null || !selectedCharacter.character.IsAlive ||
+            !selectedCharacter.isPlayerTurn || (skill.aimType != SkillAimType.Tile && (target?.character == null || !target.character.IsAlive)) ||
+            (skill.aimType != SkillAimType.Tile && !skill.CanAimAt(selectedCharacter, target)) ||
+            MultiplayerSession.Instance?.CanControlBattleCharacter(selectedCharacter) == false ||
+            (selectedCharacter.isInMeleeCombat && (selectedSkill.isRangedSkill ||
+                (selectedCharacter.meleeTarget != null && selectedCharacter.meleeTarget != target))))) return;
+        if (presentation != null && SkillConcealUtility.ShouldHideFromLocalPlayer(presentation) && presentation.revealLevel != RevealLevel.Full) return;
+        var area = skill.targetArea;
+        if (presentation == null && (skill.aimType != SkillAimType.Tile && !skill.CanAimAt(selectedCharacter, target))) return;
+        int center = cellOverride >= 0 ? cellOverride : presentation != null && presentation.targetCell >= 0
+            ? presentation.targetCell : target?.BattleCell ?? -1;
+        if (center < 0) return;
+        var spawns = SpawnPointManager.Instance;
+        if (spawns == null) return;
+        var source = presentation != null ? presentation.user : selectedCharacter;
+        if (source == null) return;
+        var route = skill.deliveryType == SkillDeliveryType.Ground ? null : SkillQueueData.PreviewRoute(source, skill, center, presentation);
+        int aimSource = presentation != null && presentation.aimSourceCell >= 0 ? presentation.aimSourceCell : source.BattleCell;
+        var orientation = presentation ?? new SkillQueueData(skill, source, target, false, 0);
+        var aimFacing = new Vector2Int(orientation.aimForwardX, orientation.aimForwardY);
+        int settlement = -1;
+        int impactSource = presentation != null ? source.BattleCell : aimSource;
+        if (!skill.isRangedSkill && route != null && BattlePresentationDirector.Instance?.IsPresenting != true)
+        {
+            int arrival = route.Count > 0 ? route[route.Count - 1] : source.BattleCell;
+            if (route.Count == 0)
+            {
+                foreach (var earlier in source.GetSkillQueue())
+                {
+                    if (presentation != null && earlier.order >= presentation.order) break;
+                    if (earlier.skill == null || earlier.skill.isRangedSkill || earlier.target == null) continue;
+                    var earlierPath = spawns.FindPath(source, arrival, earlier.target.BattleCell,
+                        Mathf.Max(1, earlier.skill.meleeTileRange), true);
+                    if (earlierPath?.Count > 0) arrival = earlierPath[earlierPath.Count - 1];
+                }
+            }
+            impactSource = arrival;
+            var endPath = spawns.SettlementPath(source, arrival, center, center, route, true);
+            if (endPath != null) settlement = endPath.Count > 0 ? endPath[endPath.Count - 1] : arrival;
+        }
+        var pushedCells = new HashSet<int>();
+        var collisionCells = new HashSet<int>();
+        string pushPreview = "";
+        bool hasKnockback = skill.statusEffects != null && skill.statusEffects.Exists(effect => effect != null &&
+            GameDataRegistry.Instance.GetStatusEffect(effect.statusEffectId)?.effectType == StatusEffectType.Knockback);
+        if (hasKnockback && (skill.isRangedSkill || route != null))
+        {
+            foreach (var victim in GameManager.Instance.GetAllCharacters())
+            {
+                if (victim?.character?.IsAlive != true || !skill.CanAffect(source, victim) ||
+                    !skill.CoversBattleCell(center, victim.BattleCell, victim.character.IsMine, aimSource, aimFacing)) continue;
+                if (spawns.TryKnockbackCell(impactSource, victim, out int destination, out bool collision, out var other))
+                {
+                    pushedCells.Add(destination);
+                    pushPreview += $"\n{victim.character.Name}: 밀치기 성공 시 표시된 칸으로 이동";
+                }
+                else if (collision)
+                {
+                    collisionCells.Add(victim.BattleCell);
+                    if (other != null) collisionCells.Add(other.BattleCell);
+                    pushPreview += other != null
+                        ? $"\n{victim.character.Name} ↔ {other.character.Name}: 충돌 시 각각 흐트러짐 1중첩"
+                        : $"\n{victim.character.Name}: 벽·오브젝트 충돌 시 흐트러짐 1중첩";
+                }
+            }
+            if (pushPreview.Length > 0) pushPreview = "\n현재 배치 기준 · 상태이상 저항/면역 적용" + pushPreview;
+        }
+        if (presentation == null && !skill.isRangedSkill &&
+            EventSystem.current?.IsPointerOverGameObject() != true)
+        {
+            string cost;
+            if (route == null) cost = "근접 공격 공간 없음 · 도달 가능한 빈 공격 칸이 필요합니다.";
+            else
+            {
+                bool paidApproach = false;
+                foreach (var earlier in source.GetSkillQueue())
+                {
+                    if (earlier?.skill == null) continue;
+                    if (earlier.skill.actionCategory == SkillActionCategory.Displacement) paidApproach = false;
+                    else if (!earlier.skill.isRangedSkill) paidApproach = true;
+                }
+                int approach = paidApproach ? 0 : skill.GetApproachStamina(route.Count, selectedCharacter);
+                int skillCost = skill.staminaCost + (selectedSkillConcealed ? SkillConcealUtility.GetAdditionalStaminaCost(skill) : 0);
+                cost = $"접근 {route.Count}칸 · 지구력 {skillCost + approach} (기술 {skillCost} + 접근 {approach})";
+            }
+            TooltipManager.Instance?.ShowTooltip(cost + pushPreview, Input.mousePosition);
+            showingAttackCost = true;
+        }
+        else if (presentation == null && pushPreview.Length > 0 && EventSystem.current?.IsPointerOverGameObject() != true)
+        {
+            TooltipManager.Instance?.ShowTooltip(pushPreview.TrimStart('\n'), Input.mousePosition);
+            showingAttackCost = true;
+        }
+        if (!skill.isRangedSkill && route == null) return;
+        if (skillArea == null) skillArea = Instantiate(skillAreaPrefab);
+        skillArea.gameObject.SetActive(true);
+        for (int i = 0; i < skillArea.transform.childCount; i++)
+        {
+            var tile = (RectTransform)skillArea.transform.GetChild(i);
+            bool affected = skill.CoversBattleCell(center, i, target?.character?.IsMine ?? false, aimSource, aimFacing);
+            bool pathCell = route != null && route.Contains(i);
+            bool pushed = pushedCells.Contains(i), collided = collisionCells.Contains(i);
+            bool visible = (affected || pathCell || i == settlement || pushed || collided) && spawns.PlaceBattleTile(tile, i);
+            tile.gameObject.SetActive(visible);
+            if (!visible) continue;
+            bool occupied = spawns.IsOccupied(i, null);
+            bool primary = i == center;
+            int style = !occupied ? 2 : primary ? 0 : 1;
+            for (int child = 0; child < tile.childCount; child++)
+            {
+                var layer = tile.GetChild(child);
+                bool showPath = pathCell && (i != center || !affected);
+                layer.gameObject.SetActive(collided ? child == 0 : child == 4 ? i == settlement || pushed : child == 3 ? showPath : affected && child == style);
+                if (child == 3 && showPath)
+                    for (int edge = 0; edge < layer.childCount; edge++)
+                        layer.GetChild(edge).gameObject.SetActive(!affected);
+            }
+        }
+    }
+
+    private void RefreshTerrainArea(SpawnPointManager board, SpawnPointManager.TerrainPiece piece)
+    {
+        var definition = board.Definition(piece);
+        if (TurnManager.Instance?.IsBattleInProgress != true || skillAreaPrefab == null || definition == null ||
+            (definition.hidePlacement && !piece.identified)) return;
+        if (skillArea == null) skillArea = Instantiate(skillAreaPrefab);
+        skillArea.gameObject.SetActive(true);
+        var occupied = new HashSet<int>(board.TerrainCells(piece));
+        var chain = board.BlastChain(piece);
+        bool explosion = piece.kind == SpawnPointManager.TerrainKind.Barrel || piece.kind == SpawnPointManager.TerrainKind.Crystal;
+        for (int cell = 0; cell < skillArea.transform.childCount; cell++)
+        {
+            bool area = false;
+            if (explosion) area = chain.Exists(p => board.TerrainAffectsCell(p, cell));
+            else if (piece.kind == SpawnPointManager.TerrainKind.Nest)
+            {
+                foreach (int origin in occupied)
+                    if (FormationUtility.Distance(origin, cell) == 1) { area = true; break; }
+                area &= !occupied.Contains(cell);
+            }
+            else if (definition.enemyDamageBonus > 0) area = true;
+            else area = occupied.Contains(cell);
+            var tile = (RectTransform)skillArea.transform.GetChild(cell);
+            tile.gameObject.SetActive((area || occupied.Contains(cell)) && board.PlaceBattleTile(tile, cell));
+            if (!tile.gameObject.activeSelf) continue;
+            int style = occupied.Contains(cell) ? 3 : piece.kind == SpawnPointManager.TerrainKind.Nest
+                ? board.IsOpenCell(cell) && !board.IsOccupied(cell, null) ? 4 : 0 : 1;
+            for (int child = 0; child < tile.childCount; child++)
+            {
+                var layer = tile.GetChild(child);
+                layer.gameObject.SetActive(child == style);
+                if (child == 3)
+                    for (int edge = 0; edge < layer.childCount; edge++) layer.GetChild(edge).gameObject.SetActive(true);
+            }
+        }
+    }
+
     private void HandleDefenseTargeting()
     {
-        CharacterManager target = null;
-        if (!EventSystem.current.IsPointerOverGameObject())
+        var turn = TurnManager.Instance;
+        if (turn == null || turn.defenseCharacter != selectedCharacter || turn.defenseTarget != null ||
+            selectedCharacter?.character?.IsAlive != true || !turn.IsBattleInProgress)
         {
-            Ray ray = mainCamera.ScreenPointToRay(Input.mousePosition);
-            if (Physics.Raycast(ray, out RaycastHit hit)) target = hit.transform.GetComponentInParent<CharacterManager>();
+            StopTargeting();
+            return;
         }
-        if (target?.character != null && target.character.IsAlive && selectedCharacter != null &&
-            target.character.IsMine == selectedCharacter.character.IsMine &&
-            TurnManager.Instance?.currentCharacter?.GetSkillQueue().Exists(entry => entry != null && entry.target == target) == true)
+        if (Input.GetMouseButtonDown(1)) { CancelTargeting(); return; }
+        bool hovered = false;
+        if (protectionArea != null)
+        for (int cell = 0; cell < protectionArea.transform.childCount; cell++)
         {
-            int cost = selectedCharacter.combatHandler.GetProtectionSelectionCost(target);
-            TooltipManager.Instance?.ShowTooltip($"보호 접근 지구력 {cost} (이번 공격 묶음에 1회)\n대응 스킬은 각 기술의 기본 비용을 사용합니다.", Input.mousePosition);
+            var tile = (RectTransform)protectionArea.transform.GetChild(cell);
+            if (!tile.gameObject.activeSelf) continue;
+            if (BattleCamera != null) tile.GetChild(2).rotation = BattleCamera.transform.rotation;
+            if (hovered || EventSystem.current?.IsPointerOverGameObject() == true ||
+                !RectTransformUtility.RectangleContainsScreenPoint(tile, Input.mousePosition, BattleCamera)) continue;
+            hovered = true;
+            if (!protectionTiles.TryGetValue(cell, out var options))
+            {
+                TooltipManager.Instance?.ShowTooltip(unavailableProtectionTiles[cell], Input.mousePosition);
+                showingProtectionCost = true;
+                continue;
+            }
+            if (hoveredProtectionCell != cell) protectionChoice = 0;
+            hoveredProtectionCell = cell;
+            if (options.Count > 1 && Input.mouseScrollDelta.y != 0f)
+                protectionChoice = (protectionChoice + (Input.mouseScrollDelta.y > 0 ? 1 : options.Count - 1)) % options.Count;
+            var option = options[protectionChoice];
+            tile.GetChild(2).GetComponent<TMPro.TMP_Text>().text = $"+{option.bonus}%";
+            string label = option.ward == selectedCharacter ? "자기 대응" : $"보호 · {option.ward.character.Name}";
+            TooltipManager.Instance?.ShowTooltip($"{label}\n접근 지구력 {option.cost}\n선착 추가 성공률 +{option.bonus}%p\n(차단 가능한 공격 중 최소 보너스)" +
+                (options.Count > 1 ? "\n휠로 보호 대상 변경" : ""), Input.mousePosition);
             showingProtectionCost = true;
+            if (Input.GetMouseButtonDown(0))
+            {
+                selectedCharacter.combatHandler.SetDefenseTarget(option.ward, cell);
+                if (turn.defenseTarget != null)
+                {
+                    StopTargeting();
+                    UIManager.Instance.UpdateHotbarSkills(selectedCharacter);
+                }
+            }
         }
-        else if (showingProtectionCost)
+        if (!hovered && protectionTiles.Count == 0)
         {
+            TooltipManager.Instance?.ShowTooltip("현재 차단할 수 있는 경로가 없습니다.\n붉은 칸에 커서를 올리면 이유를 확인할 수 있습니다.\n우클릭으로 방어자 선택 취소", Input.mousePosition);
+            showingProtectionCost = true;
+            return;
+        }
+        if (!hovered && showingProtectionCost)
+        {
+            hoveredProtectionCell = -1;
             TooltipManager.Instance?.HideTooltip();
             showingProtectionCost = false;
         }
-        if (Input.GetMouseButtonDown(0) && target != null) SelectDefenseTarget(target);
-        else UpdateBezierCurve();
     }
-
     public void OpenPlayerInventory()
     {
         //CharacterInventory.OpenWindow();
@@ -364,11 +688,18 @@ public class CharacterTargeting : MonoBehaviour
 
         if (isDefenseTurn &&
             skill.counterActionType == CounterActionType.Evade &&
-            TurnManager.Instance.defenseTarget != selectedCharacter)
+            TurnManager.Instance.defenseTarget != selectedCharacter &&
+            !selectedCharacter.combatHandler.GetCounterSkillQueue().Exists(slot => slot.protectedTarget == selectedCharacter))
         {
             return;
         }
 
+        if (skill.installedObject != null)
+        {
+            StopTargeting();
+            UIManager.Instance.ChooseSnarePlacement(selectedCharacter, skill);
+            return;
+        }
         selectedSkill = skill;
         selectedSkillConcealed = !skill.isCounterSkill &&
             UIManager.Instance != null &&
@@ -441,7 +772,7 @@ public class CharacterTargeting : MonoBehaviour
         if (selectedCharacter == null || previewLineRenderer == null || mainCamera == null)
             return;
 
-        Vector3 startPosition = selectedCharacter.transform.position + Vector3.up * 1;
+        Vector3 startPosition = ActionBlock_BattleProjectileVfx.ResolveTargetPosition(selectedCharacter.transform);
 
         Vector3 mousePosition = mainCamera.ScreenToWorldPoint(
             new Vector3(
@@ -465,6 +796,10 @@ public class CharacterTargeting : MonoBehaviour
             return;
 
         if (!selectedSkill.isCounterSkill &&
+            !selectedSkill.CanAimAt(selectedCharacter, target))
+            return;
+
+        if (!selectedSkill.isCounterSkill &&
             !selectedSkill.isRangedSkill &&
             selectedCharacter.isInMeleeCombat &&
             selectedCharacter.meleeTarget != null &&
@@ -474,8 +809,16 @@ public class CharacterTargeting : MonoBehaviour
             return;
         }
 
+        if (!selectedSkill.isCounterSkill && !selectedSkill.isRangedSkill &&
+            SkillQueueData.PreviewRoute(selectedCharacter, selectedSkill, target.BattleCell) == null)
+        {
+            TooltipManager.Instance?.ShowTooltip("근접 공격 공간 없음 · 도달 가능한 빈 공격 칸이 필요합니다.", Input.mousePosition);
+            showingAttackCost = true;
+            return;
+        }
         selectedTarget = target;
         isTargeting = false;
+        if (skillArea != null) skillArea.gameObject.SetActive(false);
         SetLineRendererVisible(previewLineRenderer, false);
 
         if (selectedSkill.isCounterSkill)
@@ -499,78 +842,74 @@ public class CharacterTargeting : MonoBehaviour
         InitializeLineRenderers();
         RefreshConfirmedTargetLines();
         isDefenseCharacterTargeting = true;
-        SetLineRendererVisible(previewLineRenderer, true);
-
+        SetLineRendererVisible(previewLineRenderer, false);
         selectedCharacter = defenseCharacter;
         ChangeCursor("Deff");
-
-        Debug.Log($"{defenseCharacter.character.Name}의 방어 대상 타겟팅을 시작합니다.");
-
-        UpdateBezierCurve();
-    }
-
-    private void SelectDefenseTarget(CharacterManager target)
-    {
-        if (target == null ||
-            target.character == null ||
-            !target.character.IsAlive ||
-            selectedCharacter == null ||
-            selectedCharacter.character == null ||
-            !selectedCharacter.character.IsAlive)
-            return;
-
-        if (target != selectedCharacter && selectedCharacter.character.IsSelfPreservationActive)
+        protectionTiles.Clear();
+        unavailableProtectionTiles.Clear();
+        hoveredProtectionCell = -1;
+        var board = SpawnPointManager.Instance;
+        if (protectionAreaPrefab == null || board == null) return;
+        if (skillArea != null) skillArea.gameObject.SetActive(false);
+        if (protectionArea == null) protectionArea = Instantiate(protectionAreaPrefab);
+        foreach (var attack in TurnManager.Instance.currentCharacter.GetSkillQueue())
+        foreach (var ward in attack.GetTargets())
         {
-            Debug.Log("자기보신: 체력이 50% 이하일 때 다른 아군을 보호할 수 없습니다.");
-            return;
-        }
-
-        CharacterManager attacker = TurnManager.Instance != null
-            ? TurnManager.Instance.currentCharacter
-            : null;
-        bool isAttackedTarget = attacker != null &&
-                                attacker.GetSkillQueue().Exists(entry =>
-                                    entry != null && entry.target == target);
-
-        if (!isAttackedTarget)
-        {
-            Debug.Log("현재 공격받는 캐릭터만 대응 대상으로 지정할 수 있습니다.");
-            return;
-        }
-
-        if (target.character.IsMine == selectedCharacter.character.IsMine)
-        {
-            int approachCost = selectedCharacter.combatHandler.GetProtectionSelectionCost(target);
-            int available = selectedCharacter.character.CurrentStamina;
-            foreach (var entry in selectedCharacter.combatHandler.GetCounterSkillQueue())
-                if (entry != null && entry.resourcesConsumed)
-                    available += entry.paidStaminaCost >= 0 ? entry.paidStaminaCost : entry.skill?.staminaCost ?? 0;
-            if (available < approachCost)
+            var route = ward == defenseCharacter || attack.skill.deliveryType == SkillDeliveryType.Ground || !attack.skill.allowAllyProtection || (attack.isConcealed && attack.revealLevel != RevealLevel.Full)
+                ? null : SkillQueueData.PreviewRoute(attack.user, attack.skill, attack.skill.deliveryType == SkillDeliveryType.Projectile ? ward.BattleCell : attack.targetCell, attack);
+            var cells = route != null ? new HashSet<int>(route) : new HashSet<int>();
+            cells.Add(ward.BattleCell);
+            foreach (int cell in cells)
             {
-                TooltipManager.Instance?.ShowTooltip($"보호 접근 지구력 {approachCost} 필요\n지구력이 부족합니다.", Input.mousePosition);
-                return;
+                if (cell < 0 || cell >= protectionArea.transform.childCount) continue;
+                int bonus = 0;
+                bool onPath = cell != ward.BattleCell;
+                bool timely = !onPath || defenseCharacter.combatHandler.CanIntercept(attack, cell, out bonus);
+                if (!defenseCharacter.combatHandler.CanSelectProtectionCell(attack, ward, cell, out int cost))
+                {
+                    if (onPath && !protectionTiles.ContainsKey(cell))
+                    {
+                        string reason = "대응 가능한 스킬 또는 자원이 부족합니다.";
+                        if (board.IsOccupied(cell, defenseCharacter)) reason = "다른 캐릭터가 점유한 칸입니다.";
+                        else if (board.FindPath(defenseCharacter, defenseCharacter.BattleCell, cell, 0, false) == null)
+                            reason = "이 칸까지 이동할 수 있는 경로가 없습니다.";
+                        else if (!timely) reason = "선착 불가 · 상대 공격보다 먼저 도착할 수 없습니다.";
+                        unavailableProtectionTiles[cell] = reason;
+                    }
+                    continue;
+                }
+                unavailableProtectionTiles.Remove(cell);
+                if (!protectionTiles.TryGetValue(cell, out var options))
+                    protectionTiles[cell] = options = new List<(CharacterManager ward, int cost, int bonus)>();
+                int index = options.FindIndex(o => o.ward == ward);
+                if (index < 0) options.Add((ward, cost, bonus));
+                else options[index] = (ward, Mathf.Min(cost, options[index].cost), Mathf.Min(bonus, options[index].bonus));
             }
-            selectedCharacter.combatHandler.SetDefenseTarget(target);
-            if (MultiplayerSession.Instance?.IsBattleReplica == true || TurnManager.Instance.defenseTarget != target) return;
-            selectedTarget = target;
-            isDefenseCharacterTargeting = false;
-
-            UpdateBezierCurve();
-
-            Debug.Log($"{selectedCharacter.character.Name}가 {target.character.Name}을 방어합니다.");
-
-            StopTargeting();
-
-            UIManager.Instance.UpdateHotbarSkills(selectedCharacter);
         }
+        for (int cell = 0; cell < protectionArea.transform.childCount; cell++)
+        {
+            var tile = (RectTransform)protectionArea.transform.GetChild(cell);
+            bool available = protectionTiles.TryGetValue(cell, out var options);
+            bool visible = (available || unavailableProtectionTiles.ContainsKey(cell)) && board.PlaceBattleTile(tile, cell);
+            tile.gameObject.SetActive(visible);
+            if (!visible) continue;
+            tile.GetChild(0).gameObject.SetActive(available);
+            tile.GetChild(1).gameObject.SetActive(!available);
+            var label = tile.GetChild(2).GetComponent<TMPro.TMP_Text>();
+            label.text = available ? $"+{options[0].bonus}%" : "불가";
+            if (BattleCamera != null) label.transform.rotation = BattleCamera.transform.rotation;
+        }
+        protectionArea.gameObject.SetActive(true);
     }
-
     public void StopTargeting()
     {
-        if (showingProtectionCost)
+        if (skillArea != null) skillArea.gameObject.SetActive(false);
+        if (protectionArea != null) protectionArea.gameObject.SetActive(false);
+        if (showingProtectionCost || showingAttackCost)
         {
             TooltipManager.Instance?.HideTooltip();
             showingProtectionCost = false;
+            showingAttackCost = false;
         }
         isTargeting = false;
         isDefenseSkillTargeting = false;
@@ -695,8 +1034,8 @@ public class CharacterTargeting : MonoBehaviour
             }
 
             LineRenderer targetLine = GetConfirmedLineRenderer(lineIndex++);
-            Vector3 startPosition = source.transform.position + Vector3.up;
-            Vector3 targetPosition = targetStyle.Key.transform.position + Vector3.up;
+            Vector3 startPosition = ActionBlock_BattleProjectileVfx.ResolveTargetPosition(source.transform);
+            Vector3 targetPosition = ActionBlock_BattleProjectileVfx.ResolveTargetPosition(targetStyle.Key.transform);
             Vector3 controlPoint = (startPosition + targetPosition) / 2f;
             controlPoint.y += 2f;
 
@@ -730,16 +1069,19 @@ public class CharacterTargeting : MonoBehaviour
 
             if (queuedSkill == null ||
                 queuedSkill.skill == null ||
-                queuedTarget == null ||
+                (queuedTarget == null && (useProtectedTarget || queuedSkill.skill.aimType != SkillAimType.Tile)) ||
                 (useProtectedTarget && queuedTarget == source))
                 continue;
 
             bool containsMeleeSkill = useProtectedTarget || !queuedSkill.skill.isRangedSkill;
 
-            if (targetStyles.TryGetValue(queuedTarget, out bool existingContainsMelee))
-                targetStyles[queuedTarget] = existingContainsMelee || containsMeleeSkill;
-            else
-                targetStyles.Add(queuedTarget, containsMeleeSkill);
+            var targets = useProtectedTarget ? new List<CharacterManager> { queuedTarget } : queuedSkill.GetTargets();
+            foreach (var affected in targets)
+            {
+                if (targetStyles.TryGetValue(affected, out bool existingContainsMelee))
+                    targetStyles[affected] = existingContainsMelee || containsMeleeSkill;
+                else targetStyles.Add(affected, containsMeleeSkill);
+            }
         }
     }
 
@@ -884,11 +1226,20 @@ public class CharacterTargeting : MonoBehaviour
 
     private void OnDestroy()
     {
+        if (skillArea != null) Destroy(skillArea.gameObject);
+        if (protectionArea != null) Destroy(protectionArea.gameObject);
         if (dottedLineMaterial != null)
             Destroy(dottedLineMaterial);
 
         if (dottedLineTexture != null)
             Destroy(dottedLineTexture);
+    }
+
+    private void OnDisable()
+    {
+        UpdatePresentationHighlights(null, false);
+        if (skillArea != null) skillArea.gameObject.SetActive(false);
+        if (protectionArea != null) protectionArea.gameObject.SetActive(false);
     }
 
     Vector3 CalculateBezierPoint(float t, Vector3 p0, Vector3 p1, Vector3 p2)

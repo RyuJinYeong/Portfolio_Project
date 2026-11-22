@@ -399,10 +399,14 @@ public class StageManager : MonoBehaviour
         QuestRouteNodeType nodeType = currentNode != null
             ? currentNode.type
             : QuestRouteNodeType.Battle;
-        if (nodeType == QuestRouteNodeType.GreedChest || nodeType == QuestRouteNodeType.GreedGate)
+        if (nodeType == QuestRouteNodeType.GreedChest)
+            nodeType = QuestRouteNodeType.RandomEncounter;
+        if (nodeType == QuestRouteNodeType.GreedGate)
             nodeType = QuestRouteNodeType.Battle;
         activeQuestMapLayout?.ActivateArea(nodeType);
         AlignSpawnPointManager(nodeType);
+        if (currentNode?.type == QuestRouteNodeType.GreedChest)
+            ActivateEncounterPresentation(GameDataRegistry.Instance.GetQuestEncounter("dungeon_suspicious_chest"));
     }
 
     private void AlignSpawnPointManager(QuestRouteNodeType nodeType)

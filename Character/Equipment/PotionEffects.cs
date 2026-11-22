@@ -4,6 +4,7 @@ using UnityEngine;
 
 public static class PotionEffects
 {
+    internal static string SlotKey(InventorySlotData slot) => $"{slot.itemUid}:{slot.ownerId}:{slot.potion?.StackKey()}";
     public const int MaximumTolerance = 100;
     public const int ToleranceDivisor = 100;
 

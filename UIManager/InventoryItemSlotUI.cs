@@ -18,8 +18,10 @@ public class InventoryItemSlotUI : MonoBehaviour,
     public Text legacyNameText;
     public Text legacyCountText;
     public GameObject selectedFrame;
+    public GameObject favoriteMark;
 
     public InventorySlotData Slot { get; private set; }
+    internal bool IsHovered { get; private set; }
 
     private Action<InventorySlotData, int> clickCallback;
 
@@ -29,6 +31,9 @@ public class InventoryItemSlotUI : MonoBehaviour,
     {
         Slot = slot;
         clickCallback = onClick;
+        if (favoriteMark != null)
+            favoriteMark.SetActive(slot != null && PlayerManager.Instance?.GetCurrentPlayerData()?.inventoryFavorites?
+                .Contains(SharedInventoryWindowUI.FavoriteKey(slot)) == true);
 
         ItemDefinitionSO item = slot != null && GameDataRegistry.Instance != null
             ? GameDataRegistry.Instance.GetItem(slot.itemUid)
@@ -85,6 +90,7 @@ public class InventoryItemSlotUI : MonoBehaviour,
         if (Slot == null)
             return;
 
+        IsHovered = true;
         if (InventoryItemTooltipUI.Instance != null)
         {
             InventoryUIController controller = InventoryUIController.Instance;
@@ -105,8 +111,14 @@ public class InventoryItemSlotUI : MonoBehaviour,
         }
     }
 
+    private void OnDisable()
+    {
+        if (IsHovered) OnPointerExit(null);
+    }
+
     public void OnPointerExit(PointerEventData eventData)
     {
+        IsHovered = false;
         if (InventoryItemTooltipUI.Instance != null)
             InventoryItemTooltipUI.Instance.Hide();
 
@@ -114,7 +126,7 @@ public class InventoryItemSlotUI : MonoBehaviour,
             TooltipManager.Instance.HideTooltip();
     }
 
-    private static string GetDisplayName(
+    internal static string GetDisplayName(
         InventorySlotData slot,
         ItemDefinitionSO item)
     {
@@ -148,7 +160,7 @@ public class InventoryItemSlotUI : MonoBehaviour,
         return slot.potion != null ? $"{(string.IsNullOrEmpty(slot.potion.generatedName) ? item.itemName : slot.potion.generatedName)} ({slot.potion.grade})" : item.itemName;
     }
 
-    private static Color GetFrameColor(
+    internal static Color GetFrameColor(
         InventorySlotData slot,
         ItemDefinitionSO item)
     {

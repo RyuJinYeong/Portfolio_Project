@@ -1,4 +1,4 @@
-using System.Collections;
+﻿using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using TMPro;
@@ -8,6 +8,22 @@ using UnityEngine.UI;
 public class UIManager : MonoBehaviour
 {
     public static UIManager Instance { get; private set; }
+    private BattleLootPickupMessageUI activeItemNotice;
+
+    internal void ShowItemPickup(InventorySlotData slot)
+    {
+        if (slot == null || battleLootPanelPrefab?.pickupMessagePrefab == null) return;
+        if (activeItemNotice == null)
+        {
+            var canvas = GetComponentInParent<Canvas>()?.rootCanvas;
+            activeItemNotice = Instantiate(battleLootPanelPrefab.pickupMessagePrefab, canvas != null ? canvas.transform : transform);
+            var rect = (RectTransform)activeItemNotice.transform;
+            rect.anchorMin = Vector2.zero;
+            rect.anchorMax = Vector2.one;
+            rect.offsetMin = rect.offsetMax = Vector2.zero;
+        }
+        activeItemNotice.ShowItem(SharedInventoryUtility.CloneInventorySlot(slot));
+    }
 
     [Header("Roots")]
     public GameObject battleUiRoot; // 전투 UI 루트
@@ -78,15 +94,31 @@ public class UIManager : MonoBehaviour
     public TextMeshProUGUI turnTimerText; // 남은 턴 시간을 표시하는 텍스트
 
     public GameObject damageTextPrefab;  // 데미지 텍스트 프리팹
+    public GameObject traitAcquisitionPrefab;
+    [SerializeField] private RectTransform combatPopupRoot;
     private readonly List<TextMeshProUGUI> activeDamageTexts = new();
 
     public Button turnEndButton; // 턴 종료 버튼 추가
     public Button counterTurnEndButton; // 자동 대응 버튼 추가
+    [Header("Battle Formation")]
+    [SerializeField] private Button formationMoveButton;
+    [SerializeField] private Canvas formationFloorPrefab;
+    [SerializeField] private BattlePotionButton battlePotionButton;
+    private Canvas formationFloor;
+    private CharacterManager formationMoveActor;
+    internal bool ChoosingFormation => formationFloor != null && formationFloor.gameObject.activeSelf;
+    internal int FormationClickFrame { get; private set; } = -1;
 
     public GameObject synergyInfoPanel; // 시너지 정보가 표시되는 패널
 
     public GameObject skillQueueFramePrefab; // 스킬 큐를 표시할 프레임 Prefab
     public GameObject skillIconPrefab; // 스킬 아이콘 Prefab
+    public GameObject counterTargetEntryPrefab;
+    private GameObject counterQueueView;
+    private int selectedCounterOrder = -1;
+    private CharacterManager counterPanelDefender;
+    private CharacterManager counterPanelAttacker;
+    private CharacterManager counterPanelTarget;
     public Texture2D emptyCounterSlotBackground;
     public Transform counterSkillPanel; // 하단부의 방어자, 방어 대상 스킬 정보 패널    
 
@@ -134,7 +166,7 @@ public class UIManager : MonoBehaviour
         }
 
         Instance = this;
-
+        if (formationMoveButton != null) formationMoveButton.onClick.AddListener(OpenFormationMove);
         if (storageButton != null &&
             characterManagementPanel != null &&
             storageButton.transform.IsChildOf(characterManagementPanel.transform))
@@ -205,6 +237,7 @@ public class UIManager : MonoBehaviour
 
     private void OnDisable()
     {
+        if (ChoosingFormation) formationFloor.gameObject.SetActive(false);
         if (settingsButton != null && settingsPanel != null)
             settingsButton.onClick.RemoveListener(settingsPanel.Open);
         if (storageButton != null)
@@ -261,9 +294,11 @@ public class UIManager : MonoBehaviour
 
     public void Update()
     {
+        RefreshFormationMove();
         if (Input.GetKeyDown(KeyCode.Escape))
         {
             if (EscapeWindow.TryCloseTop()) return;
+            if (ChoosingFormation) { formationFloor.gameObject.SetActive(false); return; }
             if (characterTargeting != null && characterTargeting.CancelTargeting()) return;
             if (settingsPanel != null) settingsPanel.Open();
             else if (!IsInTown() && (QuestManager.Instance?.active != null || MultiplayerSession.Instance?.InExpedition == true))
@@ -274,6 +309,159 @@ public class UIManager : MonoBehaviour
 
         if (townWindowSession)
             ReturnCameraWhenAllWindowsClosed();
+    }
+
+    private int responseIndex = -1;
+    private SkillDefinitionSO responseSkill;
+    private bool placementTooltipVisible;
+
+    internal void ChooseCounterPlacement(CharacterManager actor, int index, SkillDefinitionSO skill)
+    {
+        if (actor == null || skill == null) return;
+        var queue = actor.combatHandler.GetCounterSkillQueue();
+        if (index < 0 || index >= queue.Count) return;
+        bool choose = skill.counterActionType == CounterActionType.Evade ||
+            (!skill.isRangedSkill && queue[index].protectedTarget != actor && queue[index].protectedTarget != null);
+        if (!choose || formationFloorPrefab == null) { actor.combatHandler.SetOrResetCounterSkill(index, skill); return; }
+        formationMoveActor = actor;
+        responseIndex = index;
+        responseSkill = skill;
+        if (formationFloor == null) formationFloor = Instantiate(formationFloorPrefab);
+        formationFloor.gameObject.SetActive(true);
+    }
+
+    internal void ChooseSnarePlacement(CharacterManager actor, SkillDefinitionSO skill)
+    {
+        if (formationFloorPrefab == null || actor == null || skill == null) return;
+        formationMoveActor = actor;
+        responseIndex = -2;
+        responseSkill = skill;
+        if (formationFloor == null) formationFloor = Instantiate(formationFloorPrefab);
+        formationFloor.gameObject.SetActive(true);
+    }
+
+    private void OpenFormationMove()
+    {
+        if (formationFloorPrefab == null || !formationMoveButton.interactable) return;
+        if (ChoosingFormation) { formationFloor.gameObject.SetActive(false); return; }
+        responseIndex = -1;
+        formationMoveActor = TurnManager.Instance.currentCharacter;
+        characterTargeting?.StopTargeting();
+        if (formationFloor == null) formationFloor = Instantiate(formationFloorPrefab);
+        formationFloor.gameObject.SetActive(true);
+    }
+
+    private void OnDestroy()
+    {
+        if (formationFloor != null) Destroy(formationFloor.gameObject);
+    }
+
+    private void RefreshFormationMove()
+    {
+        if (formationMoveButton == null) return;
+        var turn = TurnManager.Instance;
+        var actor = turn?.currentCharacter;
+        var session = MultiplayerSession.Instance;
+        bool shared = session != null && session.IsSharedBattle;
+        bool visible = turn != null && turn.IsBattleInProgress && actor?.character != null && actor.character.IsAlive &&
+            (shared ? session.Battle?.phase == MultiplayerSession.SharedBattlePhase.Attack && session.OwnsBattleCharacter(actor)
+                    : actor.character.IsMine && actor.isPlayerTurn && turnEndButton != null && turnEndButton.gameObject.activeSelf);
+        formationMoveButton.gameObject.SetActive(visible);
+        bool controllable = visible && !turn.FormationMoveInProgress && (!shared || session.CanControlBattleCharacter(actor));
+        if (visible && turnEndButton != null) turnEndButton.interactable = controllable;
+        if (battlePotionButton != null)
+        {
+            battlePotionButton.gameObject.SetActive(visible && session?.IsFriendlyMatch != true);
+            battlePotionButton.interactable = controllable;
+        }
+        bool available = false;
+        for (int i = 0; controllable && !available && i < FormationUtility.CellCount; i++)
+            available = turn.CanMoveFormation(actor, i);
+        formationMoveButton.interactable = available;
+        if (!ChoosingFormation)
+        {
+            if (placementTooltipVisible) TooltipManager.Instance?.HideTooltip();
+            placementTooltipVisible = false;
+            return;
+        }
+        bool responding = responseIndex >= 0;
+        bool placingSnare = responseIndex == -2;
+        bool closed = responding
+            ? turn == null || !turn.IsBattleInProgress || formationMoveActor?.character?.IsAlive != true ||
+              BattlePresentationDirector.Instance?.IsPresenting == true || counterTurnEndButton?.gameObject.activeInHierarchy != true ||
+              (shared && !session.CanControlBattleCharacter(formationMoveActor))
+            : (placingSnare ? !controllable || actor.GetSkillQueue().Count != 0 : !available) || formationMoveActor != actor || characterTargeting?.selectedSkill != null || !formationMoveButton.gameObject.activeInHierarchy;
+        if (closed || Input.GetMouseButtonDown(1) || battlePotionButton?.picker?.activeInHierarchy == true)
+        { formationFloor.gameObject.SetActive(false); return; }
+
+        Camera cam = characterTargeting != null ? characterTargeting.BattleCamera : Camera.main;
+        if (cam == null) return;
+        bool overUI = UnityEngine.EventSystems.EventSystem.current?.IsPointerOverGameObject() == true;
+        var spawns = SpawnPointManager.Instance;
+        if (spawns == null) return;
+        bool hoveredTile = false;
+        for (int i = 0; i < formationFloor.transform.childCount; i++)
+        {
+            var tile = (RectTransform)formationFloor.transform.GetChild(i);
+            if (!spawns.PlaceBattleTile(tile, i)) { tile.gameObject.SetActive(false); continue; }
+            tile.gameObject.SetActive(true);
+            int lead = 0;
+            bool canMove = responding ? formationMoveActor.combatHandler.CanReserveResponse(responseIndex, responseSkill, i, out lead)
+                : placingSnare ? spawns.CanPlaceSnare(actor, responseSkill, i) : turn.CanMoveFormation(actor, i);
+            bool current = formationMoveActor.BattleCell == i;
+            bool hover = canMove && !overUI && RectTransformUtility.RectangleContainsScreenPoint(tile, Input.mousePosition, cam);
+            Color tint = current ? new Color(1f,.71f,.19f,.95f) :
+                hover ? Color.white : canMove ? new Color(.28f,.91f,.81f,.9f) : new Color(.65f,.65f,.65f,.4f);
+            for (int edge = 0; edge < tile.childCount; edge++)
+                tile.GetChild(edge).GetComponent<Image>().color = tint;
+            tint.a = hover ? .6f : current ? .32f : canMove ? .24f : .07f;
+            tile.GetComponent<Image>().color = tint;
+            if (hover)
+            {
+                hoveredTile = true;
+                string info;
+                if (responding)
+                {
+                    var slot = formationMoveActor.combatHandler.GetCounterSkillQueue()[responseIndex];
+                    int chance = formationMoveActor.combatHandler.GetCounterSuccessChancePreview(
+                        slot.incomingSkill, actor, slot.protectedTarget ?? formationMoveActor, responseSkill, slot.revealLevel);
+                    int reserve = formationMoveActor.combatHandler.GetProtectionReservation(
+                        responseSkill, slot.protectedTarget, responseIndex, i);
+                    if (reserve == CombatHandler.UnreachableProtectionCost) info = "예약 경로로 접근 불가";
+                    else
+                    {
+                        info = chance > 0 ? $"대응 성공률 {Mathf.Min(95, chance + lead)}%" : "대응 불가";
+                        if (lead > 0 && chance > 0) info += $" · 먼저 도착 +{lead}%p";
+                        info += $"\n보호 접근 총 지구력 {reserve}";
+                        if (responseSkill.counterActionType == CounterActionType.Evade && i != formationMoveActor.BattleCell)
+                            info += "\n성공 시 선택한 칸으로 이동";
+                    }
+                }
+                else if (placingSnare) info = $"덫 설치 · 지구력 {responseSkill.staminaCost}";
+                else
+                {
+                    var route = spawns.FindPath(actor, actor.BattleCell, i, 0, false);
+                    int cost = turn.FormationCost(actor, route);
+                    info = $"이동 {route.Count}칸 · 지구력 {cost}";
+                }
+                TooltipManager.Instance?.ShowTooltip(info, Input.mousePosition);
+                placementTooltipVisible = true;
+            }
+            if (hover && Input.GetMouseButtonDown(0))
+            {
+                FormationClickFrame = Time.frameCount;
+                if (responding) formationMoveActor.combatHandler.SetOrResetCounterSkill(responseIndex, responseSkill, i);
+                else if (placingSnare) spawns.PlaceSnare(actor, responseSkill, i);
+                else turn.MoveFormation(actor, i);
+                formationFloor.gameObject.SetActive(false);
+                return;
+            }
+        }
+        if (!hoveredTile && placementTooltipVisible)
+        {
+            TooltipManager.Instance?.HideTooltip();
+            placementTooltipVisible = false;
+        }
     }
 
     public void UISwitch(UIMode mode)
@@ -830,7 +1018,7 @@ public class UIManager : MonoBehaviour
 
         inventoryItemActionMenu.Open(
             slot,
-            GetInventoryActionTargets(),
+            GetInventoryActionTargets(slot.IsMonsterEssence()),
             directTargetSelection,
             allowSell && IsInTown(),
             onUseOrEquip,
@@ -845,17 +1033,12 @@ public class UIManager : MonoBehaviour
         inventoryItemActionMenu?.Close();
     }
 
-    private List<CharacterManager> GetInventoryActionTargets()
+    private List<CharacterManager> GetInventoryActionTargets(bool includeDead)
     {
         bool isInTown = IsInTown();
-        bool isBattleInProgress = !isInTown &&
-                                  TurnManager.Instance != null &&
-                                  TurnManager.Instance.IsBattleInProgress;
-        IEnumerable<CharacterManager> candidates = isBattleInProgress && GameManager.Instance != null
-            ? GameManager.Instance.GetAllCharacters()
-            : CharacterPoolManager.Instance != null
-                ? CharacterPoolManager.Instance.All()
-                : Enumerable.Empty<CharacterManager>();
+        IEnumerable<CharacterManager> candidates = CharacterPoolManager.Instance?.All() ?? Enumerable.Empty<CharacterManager>();
+        if (!isInTown && GameManager.Instance != null)
+            candidates = GameManager.Instance.GetAllCharacters().Concat(candidates);
         PlayerData playerData = PlayerManager.Instance != null
             ? PlayerManager.Instance.GetCurrentPlayerData()
             : null;
@@ -867,11 +1050,11 @@ public class UIManager : MonoBehaviour
             .Where(manager => manager != null &&
                               manager.character != null &&
                               manager.character.IsMine &&
-                              manager.character.IsAlive &&
                               (expeditionIds == null ||
                                expeditionIds.Contains(manager.character.ID)))
             .GroupBy(manager => manager.character.ID)
             .Select(group => group.First())
+            .Where(manager => includeDead || (manager.character.IsAlive && manager.character.CurrentHp > 0))
             .ToList();
     }
 
@@ -1029,87 +1212,67 @@ public class UIManager : MonoBehaviour
 
 
     // 데미지 팝업 생성
-    public void ShowDamage(int damageAmount, Vector3 worldPosition)
+    public void ShowDamage(int damageAmount, Vector3 worldPosition, bool isCritical = false, bool counterSucceeded = false)
     {
+        if (counterSucceeded && damageAmount <= 0) return;
+        if (damageTextPrefab == null || Camera.main == null) return;
+
         // 월드 좌표를 스크린 좌표로 변환
         Vector3 screenPosition = Camera.main.WorldToScreenPoint(worldPosition + Vector3.up * 2);  // 캐릭터 위쪽에 표시되도록 위치 조정
 
         // 데미지 텍스트 인스턴스 생성 및 캔버스의 자식으로 추가
-        GameObject damageTextInstance = Instantiate(damageTextPrefab, this.transform);
+        if (combatPopupRoot != null) combatPopupRoot.SetAsLastSibling();
+        GameObject damageTextInstance = Instantiate(damageTextPrefab, combatPopupRoot != null ? combatPopupRoot : transform);
         damageTextInstance.transform.position = screenPosition;
 
         TextMeshProUGUI damageText = damageTextInstance.GetComponent<TextMeshProUGUI>();
 
         // 데미지 텍스트 설정 (-n 형식, 빨간색)
         damageText.text = $"-{damageAmount}";
-        damageText.color = Color.red;
-
-        activeDamageTexts.RemoveAll(text => text == null);
-        damageText.ForceMeshUpdate();
-        Vector3 textOffset = damageText.transform.TransformPoint(damageText.textBounds.center) - screenPosition;
-        screenPosition += textOffset;
-        Vector2 size = damageText.textBounds.size;
-        size = Vector2.Scale(size, new Vector2(
-            Mathf.Abs(damageText.transform.lossyScale.x),
-            Mathf.Abs(damageText.transform.lossyScale.y))) * 1.2f;
-        float gap = 8f * Mathf.Abs(damageText.transform.lossyScale.x);
-        float left = size.x * 0.5f + gap;
-        float right = Mathf.Max(left, Screen.width - left);
-        screenPosition.x = Mathf.Clamp(screenPosition.x, left, right);
-        float initialX = screenPosition.x;
-        for (int i = 0; i < activeDamageTexts.Count; i++)
-        {
-            TextMeshProUGUI other = activeDamageTexts[i];
-            other.ForceMeshUpdate();
-            Vector2 otherSize = other.textBounds.size;
-            otherSize = Vector2.Scale(otherSize, new Vector2(
-                Mathf.Abs(other.transform.lossyScale.x),
-                Mathf.Abs(other.transform.lossyScale.y)));
-            otherSize *= 1.2f;
-            Vector3 otherPosition = other.transform.TransformPoint(other.textBounds.center);
-            float separationX = (size.x + otherSize.x) * 0.5f + gap;
-            float separationY = (size.y + otherSize.y) * 0.5f + gap;
-            if (Mathf.Abs(screenPosition.x - otherPosition.x) >= separationX ||
-                Mathf.Abs(screenPosition.y - otherPosition.y) >= separationY)
-                continue;
-
-            screenPosition.x = otherPosition.x + separationX + 1f;
-            if (screenPosition.x > right)
-            {
-                screenPosition.x = initialX;
-                screenPosition.y = otherPosition.y + separationY + 1f;
-            }
-            i = -1;
-        }
-        damageTextInstance.transform.position = screenPosition - textOffset;
-        activeDamageTexts.Add(damageText);
+        damageText.color = isCritical ? new Color(1f, 0.6f, 0.2f) : new Color(1f, 0.3f, 0.25f);
+        damageText.fontSize *= isCritical ? 1.35f : counterSucceeded ? 0.85f : 1f;
 
         // 텍스트를 일정 시간 동안 표시 후 사라지게 하는 코루틴 호출
-        StartCoroutine(PopDamage(damageTextInstance));
+        StartCoroutine(PopDamage(damageTextInstance, true));
     }
 
     public void ShowCombatResult(string resultText, Vector3 worldPosition)
     {
+        if (resultText is "GuardSuccess" or "ParrySuccess" or "EvadeSuccess" or "BreakSuccess" or "Critical") return;
         MultiplayerSession.Instance?.CaptureBattlePopup(0, resultText, worldPosition);
+        if (damageTextPrefab == null || Camera.main == null) return;
         Vector3 screenPosition = Camera.main.WorldToScreenPoint(worldPosition + Vector3.up * 2.5f);
-        GameObject resultTextInstance = Instantiate(damageTextPrefab, transform);
+        if (combatPopupRoot != null) combatPopupRoot.SetAsLastSibling();
+        GameObject resultTextInstance = Instantiate(damageTextPrefab, combatPopupRoot != null ? combatPopupRoot : transform);
         resultTextInstance.transform.position = screenPosition;
         resultTextInstance.transform.SetAsLastSibling();
 
         TextMeshProUGUI resultLabel = resultTextInstance.GetComponent<TextMeshProUGUI>();
-        resultLabel.text = resultText;
+        resultLabel.text = resultText switch
+        {
+            "Guard" => "방어",
+            "Parry" => "패링",
+            "Evade" => "회피",
+            "Break" => "파훼",
+            _ => resultText
+        };
         resultLabel.fontStyle = FontStyles.Bold;
         resultLabel.fontSize *= 1.25f;
-        resultLabel.color = resultText == "Critical"
-            ? new Color(1f, 0.45f, 0.05f)
-            : new Color(0.25f, 0.9f, 1f);
+        resultLabel.color = resultText switch
+        {
+            "Guard" => new Color(0.4f, 0.8f, 1f),
+            "Parry" => new Color(1f, 0.85f, 0.35f),
+            "Evade" => new Color(0.45f, 1f, 0.65f),
+            _ => new Color(0.85f, 0.65f, 1f)
+        };
 
-        StartCoroutine(PopDamage(resultTextInstance));
+        StartCoroutine(PopDamage(resultTextInstance, true));
     }
 
     public IEnumerator ShowExtraTurnNotification()
     {
-        GameObject notification = Instantiate(damageTextPrefab, transform);
+        if (combatPopupRoot != null) combatPopupRoot.SetAsLastSibling();
+        GameObject notification = Instantiate(damageTextPrefab, combatPopupRoot != null ? combatPopupRoot : transform);
         notification.transform.position = new Vector3(
             Screen.width * 0.5f,
             Screen.height * 0.5f,
@@ -1129,10 +1292,11 @@ public class UIManager : MonoBehaviour
         TraitDefinitionSO trait,
         TraitGrade grade)
     {
-        if (trait == null || damageTextPrefab == null)
+        if (trait == null || traitAcquisitionPrefab == null)
             return;
 
-        GameObject notification = Instantiate(damageTextPrefab, transform);
+        if (combatPopupRoot != null) combatPopupRoot.SetAsLastSibling();
+        GameObject notification = Instantiate(traitAcquisitionPrefab, combatPopupRoot != null ? combatPopupRoot : transform);
         notification.transform.position = new Vector3(
             Screen.width * 0.5f,
             Screen.height * 0.5f,
@@ -1140,9 +1304,9 @@ public class UIManager : MonoBehaviour
         notification.transform.SetAsLastSibling();
 
         TextMeshProUGUI label = notification.GetComponent<TextMeshProUGUI>();
-        label.text = $"{grade} {trait.traitName} 획득";
+        var acquired = new TraitRuntimeData { traitId = trait.id, point = TraitGradeUtility.GetGradeValue(grade) };
+        label.text = $"{grade}급 {trait.traitName} 획득\n<size=75%>{TownTraitPreviewCardUI.BuildDescription(acquired, trait)}</size>";
         label.fontStyle = FontStyles.Bold;
-        label.fontSize *= 0.8f;
         label.color = trait.polarity switch
         {
             TraitPolarity.Positive => new Color(0.29f, 0.67f, 0.22f, 1f),
@@ -1151,13 +1315,57 @@ public class UIManager : MonoBehaviour
             _ => Color.white
         };
 
-        StartCoroutine(PopDamage(notification));
+        StartCoroutine(PopDamage(notification, holdSeconds: 5f));
     }
 
     // 데미지 텍스트 표시 효과 (팝업 후 서서히 사라짐)
-    private IEnumerator PopDamage(GameObject damageTextInstance)
+    private IEnumerator PopDamage(GameObject damageTextInstance, bool avoidOverlap = false, float holdSeconds = 0.5f)
     {
         TextMeshProUGUI damageText = damageTextInstance.GetComponent<TextMeshProUGUI>();
+
+        if (avoidOverlap)
+        {
+            Vector3 screenPosition = damageTextInstance.transform.position;
+            activeDamageTexts.RemoveAll(text => text == null);
+            damageText.ForceMeshUpdate();
+            Vector3 textOffset = damageText.transform.TransformPoint(damageText.textBounds.center) - screenPosition;
+            screenPosition += textOffset;
+            Vector2 size = damageText.textBounds.size;
+            size = Vector2.Scale(size, new Vector2(
+                Mathf.Abs(damageText.transform.lossyScale.x),
+                Mathf.Abs(damageText.transform.lossyScale.y))) * 1.2f;
+            float gap = 8f * Mathf.Abs(damageText.transform.lossyScale.x);
+            float left = size.x * 0.5f + gap;
+            float right = Mathf.Max(left, Screen.width - left);
+            screenPosition.x = Mathf.Clamp(screenPosition.x, left, right);
+            float initialX = screenPosition.x;
+            for (int i = 0; i < activeDamageTexts.Count; i++)
+            {
+                TextMeshProUGUI other = activeDamageTexts[i];
+                other.ForceMeshUpdate();
+                Vector2 otherSize = other.textBounds.size;
+                otherSize = Vector2.Scale(otherSize, new Vector2(
+                    Mathf.Abs(other.transform.lossyScale.x),
+                    Mathf.Abs(other.transform.lossyScale.y)));
+                otherSize *= 1.2f;
+                Vector3 otherPosition = other.transform.TransformPoint(other.textBounds.center);
+                float separationX = (size.x + otherSize.x) * 0.5f + gap;
+                float separationY = (size.y + otherSize.y) * 0.5f + gap;
+                if (Mathf.Abs(screenPosition.x - otherPosition.x) >= separationX ||
+                    Mathf.Abs(screenPosition.y - otherPosition.y) >= separationY)
+                    continue;
+
+                screenPosition.x = otherPosition.x + separationX + 1f;
+                if (screenPosition.x > right)
+                {
+                    screenPosition.x = initialX;
+                    screenPosition.y = otherPosition.y + separationY + 1f;
+                }
+                i = -1;
+            }
+            damageTextInstance.transform.position = screenPosition - textOffset;
+            activeDamageTexts.Add(damageText);
+        }
 
         // 텍스트 팝업 효과
         float t = 0f;
@@ -1171,7 +1379,7 @@ public class UIManager : MonoBehaviour
             yield return null;
         }
 
-        yield return new WaitForSeconds(0.5f);
+        yield return new WaitForSecondsRealtime(holdSeconds);
 
         // 텍스트가 서서히 사라지며 축소되는 효과
         t = 1f;
@@ -1241,9 +1449,12 @@ public class UIManager : MonoBehaviour
                 {
                     var entry = counterQueue[index];
                     if (entry == null) continue;
+                    var victim = entry.protectedTarget ?? characterManager;
+                    if (victim != characterManager && (characterManager.character.IsSelfPreservationActive ||
+                        linkedSkill.counterActionType == CounterActionType.Evade || entry.incomingSkill?.allowAllyProtection == false)) continue;
                     int refundableStamina = entry.resourcesConsumed ? (entry.paidStaminaCost >= 0 ? entry.paidStaminaCost : entry.skill?.staminaCost ?? 0) : 0;
                     int refundableMentality = entry.resourcesConsumed ? (entry.paidMentalCost >= 0 ? entry.paidMentalCost : entry.skill?.mentalCost ?? 0) : 0;
-                    int approachDifference = characterManager.combatHandler.GetProtectionReservation(linkedSkill, entry.protectedTarget ?? protectedTarget, index)
+                    int approachDifference = characterManager.combatHandler.GetProtectionReservation(linkedSkill, entry.protectedTarget ?? protectedTarget, index, entry.responseCell)
                         - characterManager.combatHandler.reservedProtectionStamina;
                     if (characterManager.character.CurrentStamina + refundableStamina >= linkedSkill.staminaCost + approachDifference &&
                         characterManager.character.CurrentMentality + refundableMentality >= mentalCost)
@@ -1254,17 +1465,9 @@ public class UIManager : MonoBehaviour
 
             if (characterManager == TurnManager.Instance.defenseCharacter)
             {
-                bool evadeCannotProtectOther =
-                    linkedSkill.isCounterSkill &&
-                    linkedSkill.counterActionType == CounterActionType.Evade &&
-                    TurnManager.Instance.defenseTarget != characterManager;
-
-                bool selfPreservationBlocksProtection = linkedSkill.isCounterSkill &&
-                    TurnManager.Instance.defenseTarget != null &&
-                    TurnManager.Instance.defenseTarget != characterManager &&
-                    characterManager.character.IsSelfPreservationActive;
-                inactive = !canUseSkill || evadeCannotProtectOther || selfPreservationBlocksProtection;
+                inactive = !canUseSkill;
             }
+            if (TurnManager.Instance?.FormationMoveInProgress == true) inactive = true;
 
             if (MultiplayerSession.Instance != null && !MultiplayerSession.Instance.CanControlBattleCharacter(characterManager))
                 inactive = true;
@@ -1612,160 +1815,108 @@ public class UIManager : MonoBehaviour
     // 방어 대상과 방어자를 기반으로 패널을 초기화 - 방어대상 선택 시 호출
     public void UpdateCounterSkillPanel(CharacterManager defender, CharacterManager target)
     {
+        var attacker = TurnManager.Instance?.currentCharacter;
+        if (attacker == null || defender == null || target == null) { ClearCounterSkillPanel(); return; }
+        bool same = counterPanelDefender == defender && counterPanelAttacker == attacker && counterPanelTarget == target;
+        float scroll = same && counterQueueView != null ? counterQueueView.transform.Find("QueueScroll").GetComponent<ScrollRect>().horizontalNormalizedPosition : 0f;
+        int selected = same ? selectedCounterOrder : -1;
         ClearCounterSkillPanel();
-
-        CharacterManager attacker = TurnManager.Instance.currentCharacter;
-
-        if (attacker == null || defender == null || target == null)
-            return;
-
+        counterPanelDefender = defender; counterPanelAttacker = attacker; counterPanelTarget = target;
+        selectedCounterOrder = selected;
         attacker.combatHandler.ResolveConcealForSkillQueue();
-
-        List<SkillQueueData> atkSkillQueue = attacker.combatHandler.GetSkillQueue();
-
-        List<SkillQueueData> filteredSkillQueue = atkSkillQueue
-            .Where(item => item != null && (item.target == defender || item.target == target))
-            .ToList();
-
-        if (defender == target)
-        {
-            AddSkillFrame(defender, filteredSkillQueue);
-        }
-        else
-        {
-            bool hasDefenderAttack = filteredSkillQueue.Any(item => item.target == defender);
-            bool hasTargetAttack = filteredSkillQueue.Any(item => item.target == target);
-
-            if (hasDefenderAttack)
-                AddSkillFrame(defender, filteredSkillQueue);
-
-            if (hasTargetAttack)
-                AddSkillFrame(target, filteredSkillQueue);
-        }
+        var entries = attacker.GetSkillQueue().Where(a => a != null && defender.combatHandler.GetCounterSkillQueue().Any(c => c.incomingOrder == a.order)).ToList();
+        if (entries.Count == 0) return;
+        if (!entries.Any(a => a.order == selectedCounterOrder)) selectedCounterOrder = entries[0].order;
+        AddSkillFrame(target, entries);
+        Canvas.ForceUpdateCanvases();
+        counterQueueView.transform.Find("QueueScroll").GetComponent<ScrollRect>().horizontalNormalizedPosition = scroll;
     }
-    // 패널 초기화 (기존 자식 오브젝트 삭제)
+
     public void ClearCounterSkillPanel()
     {
-        foreach (Transform child in counterSkillPanel)
-        {
-            Destroy(child.gameObject);
-        }
+        if (counterSkillPanel != null)
+            foreach (Transform child in counterSkillPanel) { child.gameObject.SetActive(false); Destroy(child.gameObject); }
+        counterQueueView = null;
+        counterPanelDefender = counterPanelAttacker = counterPanelTarget = null;
+        selectedCounterOrder = -1;
     }
 
-    // 스킬 큐 프레임 추가
     private void AddSkillFrame(CharacterManager owner, List<SkillQueueData> skillQueue)
     {
-        GameObject frame = Instantiate(skillQueueFramePrefab, counterSkillPanel);
-
-        TextMeshProUGUI titleText = frame.GetComponentInChildren<TextMeshProUGUI>();
-        if (titleText != null)
-        {
-            titleText.text = "=> " + owner.character.Name;
-        }
-
-        Transform skillPanel = frame.transform.Find("SkillPanel");
-        if (skillPanel == null)
-        {
-            Debug.LogWarning("SkillPanel을 찾을 수 없습니다. Prefab 구조 확인 필요.");
-            return;
-        }
-
-        int orderNumber = 1;
-
-        for (int i = 0; i < skillQueue.Count; i++)
-        {
-            if (skillQueue[i].target == owner)
-            {
-                AddSkillIcon(skillPanel, skillQueue[i], owner, i, orderNumber);
-                orderNumber++;
-            }
-        }
+        counterQueueView = Instantiate(skillQueueFramePrefab, counterSkillPanel);
+        var root = counterQueueView.transform;
+        root.Find("Title").GetComponent<TextMeshProUGUI>().text = counterPanelDefender.character.Name + " · 대응 예약";
+        root.Find("Resources").GetComponent<TextMeshProUGUI>().text = $"잔여 지구력 {counterPanelDefender.character.CurrentStamina} · 정신력 {counterPanelDefender.character.CurrentMentality}";
+        var content = root.Find("QueueScroll/Viewport/Content");
+        foreach (var entry in skillQueue) AddSkillIcon(content, entry, owner, entry.order);
     }
 
-    // 스킬 아이콘 추가 (공격스킬)
-    private void AddSkillIcon(
-    Transform parent,
-    SkillQueueData attackQueueData,
-    CharacterManager owner,
-    int counterQueueIndex,
-    int orderNumber)
+    private void AddSkillIcon(Transform parent, SkillQueueData attackQueueData, CharacterManager owner, int orderNumber)
     {
-        if (parent == null || attackQueueData == null || attackQueueData.skill == null)
-            return;
-
-        CharacterManager defenseCharacter = TurnManager.Instance.defenseCharacter;
-
-        if (defenseCharacter == null)
-            return;
-
-        GameObject skillQueueIcon = Instantiate(skillIconPrefab, parent);
-
-        GameObject atkSkillIcon = skillQueueIcon.transform.GetChild(0).gameObject;
-        GameObject defSkillIcon = skillQueueIcon.transform.GetChild(2).gameObject;
-
-        ApplyAttackSkillIcon(atkSkillIcon, attackQueueData);
-
-        int idx0 = counterQueueIndex;
-
-        List<SkillQueueData> counterQueue = defenseCharacter.combatHandler.GetCounterSkillQueue();
-
-        SkillDefinitionSO counterToShow = idx0 >= 0 && idx0 < counterQueue.Count
-            ? counterQueue[idx0].skill
-            : GetDefaultCounterSkill(defenseCharacter);
-
-        ApplyCounterSkillIcon(defSkillIcon, counterToShow, idx0);
-
-        BindCounterChanceContext(
-            atkSkillIcon,
-            attackQueueData,
-            counterToShow,
-            defenseCharacter,
-            owner);
-        BindCounterChanceContext(
-            defSkillIcon,
-            attackQueueData,
-            counterToShow,
-            defenseCharacter,
-            owner);
-
-        TextMeshProUGUI orderText = skillQueueIcon.GetComponentInChildren<TextMeshProUGUI>();
-        if (orderText != null)
+        var defender = counterPanelDefender;
+        var queue = defender.combatHandler.GetCounterSkillQueue();
+        int index = queue.FindIndex(c => c.incomingOrder == attackQueueData.order && c.protectedTarget == owner);
+        if (index < 0) index = queue.FindIndex(c => c.incomingOrder == attackQueueData.order);
+        if (index < 0) return;
+        var counter = queue[index];
+        var item = Instantiate(skillIconPrefab, parent).transform;
+        var attackIcon = item.Find("Attack").gameObject;
+        var counterIcon = item.Find("Counter").gameObject;
+        ApplyAttackSkillIcon(attackIcon, attackQueueData);
+        ApplyCounterSkillIcon(counterIcon, counter.skill, index);
+        BindCounterChanceContext(counterIcon, attackQueueData, counter.skill, defender, counter.protectedTarget);
+        bool hidden = SkillConcealUtility.ShouldHideFromLocalPlayer(attackQueueData) && attackQueueData.revealLevel != RevealLevel.Full;
+        item.Find("Order").GetComponent<TextMeshProUGUI>().text = orderNumber + " · " + (hidden ? "미식별 공격" : attackQueueData.skill.skillName);
+        int cell = counter.responseCell;
+        if (cell < 0 && counter.protectedTarget != defender)
         {
-            orderText.text = orderNumber > 0 ? orderNumber.ToString() : "";
+            var route = SpawnPointManager.Instance?.BodyguardPath(defender, defender.BattleCell, counter.protectedTarget, attackQueueData);
+            if (route != null) cell = route.Count > 0 ? route[route.Count - 1] : defender.BattleCell;
         }
-
-        Button button = defSkillIcon.GetComponent<Button>();
-        SkillButton counterSkillButton = defSkillIcon.GetComponent<SkillButton>();
-
-        if (counterSkillButton != null)
+        var victims = attackQueueData.GetTargets().Where(v => v == defender ||
+            (counter.protectedTarget != defender && attackQueueData.CrossesProtection(v, counter.protectedTarget, cell))).ToList();
+        int hits = Mathf.Max(1, attackQueueData.skill.damageComponents?.Where(c => c != null).Sum(c => Mathf.Max(1,c.hitCount)) ?? 0);
+        item.Find("Count").GetComponent<TextMeshProUGUI>().text = hidden ? "차단 정보 미확인" : $"{victims.Count}명 · {victims.Count * hits}타";
+        item.Find("Selected").gameObject.SetActive(selectedCounterOrder == attackQueueData.order);
+        foreach (var icon in new[] {attackIcon, counterIcon})
         {
-            counterSkillButton.onRightClick = () =>
-            {
-                TooltipManager.Instance?.HideTooltip();
-                defenseCharacter.combatHandler.ClearCounterSkillAt(counterQueueIndex);
-            };
-        }
-
-        if (button != null)
-        {
+            var button = icon.GetComponent<Button>();
             button.onClick.RemoveAllListeners();
-            button.onClick.AddListener(() =>
-            {
-                PlayBattleButtonClickSound();
-                CharacterTargeting tgt = UIManager.Instance.characterTargeting;
-                int idx0Local = counterQueueIndex;
-
-                if (tgt.isDefenseSkillTargeting)
-                {
-                    defenseCharacter.combatHandler.SetOrResetCounterSkill(idx0Local, tgt.selectedSkill);
-                    tgt.StopTargeting();
-                }
-                else
-                {
-                    defenseCharacter.combatHandler.CycleBasicCounterSkill(idx0Local);
-                }
-            });
+            button.onClick.AddListener(() => { selectedCounterOrder = attackQueueData.order; UpdateCounterSkillPanel(defender, owner); });
         }
+        if (selectedCounterOrder != attackQueueData.order) return;
+        var root = counterQueueView.transform;
+        root.Find("DetailTitle").GetComponent<TextMeshProUGUI>().text = hidden ? "미식별 공격" : attackQueueData.skill.skillName + $" · {victims.Count * hits}타 개별 판정";
+        foreach (var victim in hidden ? new List<CharacterManager>() : victims)
+        {
+            var entry = Instantiate(counterTargetEntryPrefab, root.Find("Targets/Viewport/Content")).transform;
+            entry.Find("Portrait").GetComponent<RawImage>().texture = victim.character.Portrait;
+            entry.Find("Name").GetComponent<TextMeshProUGUI>().text = victim.character.Name;
+            int chance = defender.combatHandler.GetCounterSuccessChancePreview(attackQueueData.skill, attackQueueData.user,
+                victim, counter.skill, attackQueueData.revealLevel);
+            if (chance > 0 && victim != defender && counter.skill?.isRangedSkill == false && defender.combatHandler.CanIntercept(attackQueueData, cell, out int bonus))
+                chance = Mathf.Min(95, chance + bonus);
+            entry.Find("Chance").GetComponent<TextMeshProUGUI>().text = hidden ? "확률 미확인" : counter.skill == null ? "대응 미지정" : $"{hits}타 · {chance}%";
+        }
+        var detail = root.Find("Counter").gameObject;
+        ApplyCounterSkillIcon(detail, counter.skill, index);
+        BindCounterChanceContext(detail, attackQueueData, counter.skill, defender, counter.protectedTarget);
+        root.Find("CounterName").GetComponent<TextMeshProUGUI>().text = counter.skill != null ? counter.skill.skillName : "대응 미지정";
+        root.Find("CounterCost").GetComponent<TextMeshProUGUI>().text = counter.skill != null
+            ? $"지구력 {Mathf.Max(0,counter.paidStaminaCost)} · 정신력 {Mathf.Max(0,counter.paidMentalCost)} / 1회" : "";
+        var detailButton = detail.GetComponent<Button>();
+        detailButton.onClick.RemoveAllListeners();
+        detailButton.onClick.AddListener(() =>
+        {
+            PlayBattleButtonClickSound();
+            if (characterTargeting.isDefenseSkillTargeting)
+            {
+                ChooseCounterPlacement(defender, index, characterTargeting.selectedSkill);
+                characterTargeting.StopTargeting();
+            }
+            else defender.combatHandler.CycleBasicCounterSkill(index);
+        });
+        detail.GetComponent<SkillButton>().onRightClick = () => { TooltipManager.Instance?.HideTooltip(); defender.combatHandler.ClearCounterSkillAt(index); };
     }
 
     private void ApplyAttackSkillIcon(GameObject iconObj, SkillQueueData data)

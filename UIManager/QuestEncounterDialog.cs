@@ -50,6 +50,16 @@ public class QuestEncounterDialog : MonoBehaviour
 
         StageManager.Instance?.ActivateEncounterPresentation(encounter);
 
+        if (QuestManager.Instance?.active?.def?.isGreedDungeon == true &&
+            QuestManager.Instance.GetCurrentRouteNode()?.type == QuestRouteNodeType.GreedChest)
+        {
+            titleText.text = "탐욕의 보물상자";
+            bodyText.text = "던전 깊숙한 곳에 보물상자가 놓여 있습니다. 안에 든 전리품을 확인합니다.";
+            ClearButtons();
+            AddButton("상자를 연다", UIManager.Instance.greedDungeonPanel.Act);
+            return;
+        }
+
         if (titleText != null)
             titleText.text = encounter.title;
 
@@ -121,7 +131,7 @@ public class QuestEncounterDialog : MonoBehaviour
             bool available = QuestEncounterResolver.CanChoose(choice, out string supplyText);
             AddButton(
                 $"{displayIndex}. {choice.text}{checkText}" +
-                (string.IsNullOrEmpty(supplyText) ? "" : $"\n{supplyText}"),
+                (string.IsNullOrEmpty(supplyText) ? "" : $" · {supplyText}"),
                 () => SelectChoice(choice), available);
         }
     }
