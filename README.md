@@ -132,8 +132,6 @@ FishNet과 Steamworks.NET을 사용해 파티 편성과 공동 원정을 구현�
 | [GameManager/](https://github.com/RyuJinYeong/Portfolio_Project/tree/main/GameManager) | 게임·스테이지 관리 및 전투 연출 |
 | [UIManager/](https://github.com/RyuJinYeong/Portfolio_Project/tree/main/UIManager) | 전투·편성·원정 UI와 게임 상태 연결 |
 
-*코드 탐색 링크는 `main` 브랜치를 기준으로 작성했습니다. 최신 개발 데모와 공개 코드의 구현 범위는 다를 수 있습니다.*
-
 ## 개발 현황
 
 **데모에서 구현한 핵심 흐름**
@@ -162,7 +160,6 @@ FishNet과 Steamworks.NET을 사용해 파티 편성과 공동 원정을 구현�
 - 외부 플레이 테스트를 통한 규칙 이해도와 난이도 검증
 - UI, 초반 안내, 전투 모션과 연출 개선
 - 협동 플레이의 다양한 상황에 대한 안정성 점검
-- 공개 체험판과 Steam 출시 준비
 
 ---
 
@@ -170,7 +167,5 @@ FishNet과 Steamworks.NET을 사용해 파티 편성과 공동 원정을 구현�
 
 **류진영 · Game Client / Gameplay Programmer**  
 [GitHub](https://github.com/RyuJinYeong)
-
-*개발 중인 프로젝트로, 화면과 세부 기능은 변경될 수 있습니다.*
 
 </div>
